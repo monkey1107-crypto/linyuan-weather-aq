@@ -1268,7 +1268,10 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   <div class="nav-group">
     {nav_html}
   </div>
-  <button class="theme-btn" id="themeBtn" onclick="cycleTheme()">🌓 主題：自動</button>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button class="theme-btn" id="geoBtn" onclick="detectNearest()">📍 定位切換</button>
+    <button class="theme-btn" id="themeBtn" onclick="cycleTheme()">🌓 主題：自動</button>
+  </div>
 </div>
 
 <div id="staleBanner" class="alert-banner" style="display:none;"></div>
@@ -1430,7 +1433,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   <div class="hist-body">
     <div class="note-box" style="margin-top:0;margin-bottom:12px;">
       • <b>指標口徑與風向說明</b>：上方「即時現況」中的 AQI、PM2.5 與風向（<code>wind_direc</code>）為環境部「{cfg['moenv_station']}」測站實測值{cfg.get('moenv_note','')}（台灣 AQI 計算基準），氣象上「風向＝風從哪裡來」，箭頭指向風吹往的方向；「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；「今日天氣與均溫（預報）」、下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
-      • <b>座標與更新頻率</b>：模型格點採用{cfg['coord_label']}（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。
+      • <b>座標與更新頻率</b>：模型格點採用{cfg['coord_label']}（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。若點擊「📍 定位切換」，位置僅於您裝置瀏覽器本機比對最近分頁，不會上傳或儲存。
     </div>
     <div class="license-footer">
       <b>資料來源與授權聲明：</b><br>
@@ -1489,6 +1492,45 @@ filterRss("local", document.querySelector(".rtab.active"));
     el.innerHTML = "⚠️ <b>資料可能已過期</b>：本頁面已超過 " + Math.floor(ageHrs) + " 小時未更新（最後建置：{build_time_str}），請檢查 GitHub Actions 排程是否正常運作。";
   }}
 }})();
+
+function detectNearest() {{
+  const btn = document.getElementById("geoBtn");
+  if (!navigator.geolocation) {{
+    btn.textContent = "❌ 裝置不支援定位";
+    return;
+  }}
+  btn.textContent = "⏳ 定位中...";
+  navigator.geolocation.getCurrentPosition(
+    pos => {{
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      const targets = [
+        {{ id: "linyuan", title: "林園區", file: "index.html", lat: 22.4795, lon: 120.41175 }},
+        {{ id: "xiaogang", title: "小港區", file: "xiaogang.html", lat: 22.565832, lon: 120.33774 }},
+        {{ id: "daliao", title: "大寮區", file: "daliao.html", lat: 22.564137, lon: 120.42531 }},
+        {{ id: "donggang", title: "東港鎮", file: "donggang.html", lat: 22.468431, lon: 120.446219 }}
+      ];
+      let best = targets[0], bestD = Infinity;
+      targets.forEach(t => {{
+        const dLat = (lat - t.lat);
+        const dLon = (lon - t.lon) * Math.cos(lat * Math.PI / 180);
+        const d = dLat * dLat + dLon * dLon;
+        if (d < bestD) {{ bestD = d; best = t; }}
+      }});
+      if (best.id === "{cfg['id']}") {{
+        btn.textContent = "✅ 已在最近區（" + best.title + "）";
+        setTimeout(() => {{ btn.textContent = "📍 定位切換"; }}, 3000);
+      }} else {{
+        window.location.href = best.file;
+      }}
+    }},
+    () => {{
+      btn.textContent = "⚠️ 定位未授權";
+      setTimeout(() => {{ btn.textContent = "📍 定位切換"; }}, 3000);
+    }},
+    {{ enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }}
+  );
+}}
 </script>
 </body>
 </html>"""
