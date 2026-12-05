@@ -27,6 +27,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-065",
         "moenv_station": "林園",
         "moenv_note": "",
+        "coord_label": "環境部官方「林園」測站公開座標",
         "lat": 22.4795,
         "lon": 120.41175,
     },
@@ -38,6 +39,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-065",
         "moenv_station": "小港",
         "moenv_note": "",
+        "coord_label": "環境部官方「小港」測站公開座標",
         "lat": 22.565832,
         "lon": 120.33774,
     },
@@ -49,6 +51,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-065",
         "moenv_station": "大寮",
         "moenv_note": "",
+        "coord_label": "環境部官方「大寮」測站公開座標",
         "lat": 22.564137,
         "lon": 120.42531,
     },
@@ -60,6 +63,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-033",
         "moenv_station": "林園",
         "moenv_note": "（無東港站，採鄰近林園站參考）",
+        "coord_label": "屏東縣東港鎮公開座標",
         "lat": 22.468431,
         "lon": 120.446219,
     },
@@ -1425,8 +1429,8 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   </summary>
   <div class="hist-body">
     <div class="note-box" style="margin-top:0;margin-bottom:12px;">
-      • <b>指標口徑與風向說明</b>：上方「即時現況」中的 AQI、PM2.5 與風向（<code>wind_direc</code>）為環境部「{cfg['moenv_station']}」測站實測值（台灣 AQI 計算基準），氣象上「風向＝風從哪裡來」，箭頭指向風吹往的方向；「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；「今日天氣與均溫（預報）」、下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
-      • <b>座標與更新頻率</b>：模型格點採用環境部官方「{cfg['moenv_station']}」測站公開座標（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。
+      • <b>指標口徑與風向說明</b>：上方「即時現況」中的 AQI、PM2.5 與風向（<code>wind_direc</code>）為環境部「{cfg['moenv_station']}」測站實測值{cfg.get('moenv_note','')}（台灣 AQI 計算基準），氣象上「風向＝風從哪裡來」，箭頭指向風吹往的方向；「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；「今日天氣與均溫（預報）」、下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
+      • <b>座標與更新頻率</b>：模型格點採用{cfg['coord_label']}（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。
     </div>
     <div class="license-footer">
       <b>資料來源與授權聲明：</b><br>

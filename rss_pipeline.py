@@ -47,6 +47,19 @@ RSS_FEEDS = [
         ),
     },
     {
+        "id": "gnews_donggang_local",
+        "name": "東港在地快訊",
+        "category": "event",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "url": (
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote("屏東 (東港 OR 大鵬灣) (活動 OR 市集 OR 慶典 OR 導覽 OR 停水 OR 停電) when:30d -車禍 -酒駕 -詐騙 -房價")
+            + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        ),
+    },
+    {
         "id": "gnews_kaohsiung_major_events",
         "name": "高雄重大活動",
         "category": "event",
@@ -109,6 +122,7 @@ BLACKLIST = {
     "entertainment_and_airport": [
         "接機", "送機", "追星", "粉絲", "手燈", "立牌", "偶像", "韓星",
         "抵台", "返日", "帥氣", "現身小港機場", "開唱", "演唱會", "遊記",
+        "專機", "阿米",
     ],
 }
 ALL_BLACKLIST = [w for words in BLACKLIST.values() for w in words]
