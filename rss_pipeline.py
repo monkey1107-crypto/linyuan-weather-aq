@@ -91,6 +91,7 @@ BLACKLIST = {
         "偷竊", "搶劫", "鬥毆", "砍人", "槍擊", "暴力", "性侵", "猥褻",
         "跟騷", "家暴", "起訴", "判刑", "收押", "羈押", "警匪", "逮捕",
         "落網", "移送", "法辦", "兇嫌", "嫌犯", "命案", "棄屍",
+        "交保", "賄選", "揚言", "遭判", "累犯", "檢舉", "炸彈",
     ],
     "real_estate_and_ads": [
         "房價", "預售屋", "建案", "實價登錄", "重劃區", "每坪", "單坪",
@@ -103,6 +104,11 @@ BLACKLIST = {
         "口水戰", "八卦", "外遇", "出軌", "離婚", "星座", "運勢",
         "大樂透", "威力彩", "今彩539", "中獎", "彩券", "開獎",
         "造勢", "國民黨", "民進黨", "民眾黨", "藍營", "綠營", "團結之夜", "選舉補助款",
+        "拜票", "催票", "力挺", "好彩頭", "車隊", "助陣", "早市", "起家厝", "回防",
+    ],
+    "entertainment_and_airport": [
+        "接機", "送機", "追星", "粉絲", "手燈", "立牌", "偶像", "韓星",
+        "抵台", "返日", "帥氣", "現身小港機場", "開唱", "演唱會", "遊記",
     ],
 }
 ALL_BLACKLIST = [w for words in BLACKLIST.values() for w in words]
@@ -120,8 +126,12 @@ KW_DONGGANG = ["東港", "東隆宮", "華僑市場", "大鵬灣", "新園"]
 KW_NEARBY = ["鳳山", "衛武營", "前鎮", "草衙", "SKM Park", "夢時代", "駁二", "流行音樂中心", "高雄展覽館", "高雄巨蛋", "氣球展"]
 KW_LIFE_PRIORITY = ["停水", "停電", "空品", "異味", "交通管制"]
 
-TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政府"]
+TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政府", "衛生局", "台灣電力", "台水"]
 AGGREGATOR_MEDIA = ["Yahoo", "LINE TODAY", "MSN", "PChome"]
+
+ENTITY_RE = re.compile(
+    r"(登革熱|\d+\s*週年|小港醫院|林園醫院|氣球展|大港開唱|微醺大飯店|停電|停水|空品|異味)"
+)
 
 MEDIA_SUFFIX_RE = re.compile(r"\s*[-－—|｜]\s*([^-－—|｜]+)$")
 PREFIX_BRACKET_RE = re.compile(r"【.*?】|\[.*?\]|（.*?）")
@@ -161,10 +171,16 @@ def bigrams(s):
     return {s[i:i + 2] for i in range(len(s) - 1)}
 
 
-def is_similar_title(norm_a, norm_b):
+def extract_entities(text):
+    return {re.sub(r"\s+", "", m) for m in ENTITY_RE.findall(text or "")}
+
+
+def is_similar_title(norm_a, norm_b, ent_a=None, ent_b=None):
     if not norm_a or not norm_b:
         return False
     if norm_a == norm_b:
+        return True
+    if ent_a and ent_b and (ent_a & ent_b):
         return True
     if (len(norm_a) >= 6 and norm_a in norm_b) or (len(norm_b) >= 6 and norm_b in norm_a):
         return True
@@ -172,7 +188,7 @@ def is_similar_title(norm_a, norm_b):
     union = bg_a | bg_b
     if not union:
         return False
-    return (len(bg_a & bg_b) / len(union)) >= 0.40
+    return (len(bg_a & bg_b) / len(union)) >= 0.30
 
 
 def parse_dt(dt_str):
@@ -346,6 +362,7 @@ def deduplicate_items(items):
     groups = []
     for item in items:
         item["_norm"] = normalize_title_for_dedup(item["title"])
+        item["_ent"] = extract_entities(item["title"])
         item["_rank"] = source_rank_score(item)
 
     # Sort descending by (_rank, pub_ts, len(title)) so highest-priority becomes representative
@@ -356,7 +373,7 @@ def deduplicate_items(items):
         is_dup = False
         for rep in kept:
             if abs(cand.get("pub_ts", 0.0) - rep.get("pub_ts", 0.0)) <= 48 * 3600:
-                if is_similar_title(cand["_norm"], rep["_norm"]):
+                if is_similar_title(cand["_norm"], rep["_norm"], cand["_ent"], rep["_ent"]):
                     is_dup = True
                     break
         if is_dup:
@@ -367,6 +384,7 @@ def deduplicate_items(items):
 
     for item in kept:
         item.pop("_norm", None)
+        item.pop("_ent", None)
         item.pop("_rank", None)
     return kept, removed_gnews
 

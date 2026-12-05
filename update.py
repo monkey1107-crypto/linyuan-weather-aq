@@ -792,7 +792,12 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     yday_rh = om_fc.get(yday_s, {}).get("rh_mean")
     t_diff_yday = round(today_t - yday_t, 1) if (today_t is not None and yday_t is not None) else None
     rh_diff_yday = round(today_rh - yday_rh, 1) if (today_rh is not None and yday_rh is not None) else None
-    t_range_html = f'<div class="sub-v">{today_t_min:.0f}° ～ {today_t_max:.0f}°C</div>' if (today_t_min is not None and today_t_max is not None) else ""
+    if today_t_min is not None and today_t_max is not None:
+        swing = today_t_max - today_t_min
+        swing_badge = ' <span class="pill pill-warn" style="margin:0 0 0 4px;">溫差大</span>' if swing >= 8 else ""
+        t_range_html = f'<div class="sub-v">{today_t_min:.0f}° ～ {today_t_max:.0f}°C{swing_badge}</div>'
+    else:
+        t_range_html = ""
     pop_html = f'<div class="sub-v">🌧️ 降雨機率 {today_pop}%</div>' if today_pop is not None else ""
     aqi_color, _, aqi_pct = aqi_color_style(rt_aqi, "aqi")
     pm25_color, _, pm25_pct = aqi_color_style(rt_pm25, "pm25")
