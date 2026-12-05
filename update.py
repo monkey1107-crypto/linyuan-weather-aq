@@ -3,6 +3,8 @@ import html as htmlmod
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
@@ -78,10 +80,18 @@ def get_env(name):
     return None
 
 
-def fetch_json(url):
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=45) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def fetch_json(url, retries=3):
+    last_err = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            last_err = e
+            if attempt < retries - 1:
+                time.sleep(1.5 * (attempt + 1))
+    raise last_err
 
 
 def fetch_moenv_all():
@@ -617,18 +627,21 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     except Exception as e:
         wx_all = {}
         errors.append(f"Open-Meteo 歷史天氣抓取失敗：{type(e).__name__}")
+    time.sleep(0.3)
 
     try:
         om_fc = fetch_forecast_daily(cfg["lat"], cfg["lon"])
     except Exception as e:
         om_fc = {}
         errors.append(f"Open-Meteo 近期預報抓取失敗：{type(e).__name__}")
+    time.sleep(0.3)
 
     try:
         aq_all = fetch_aq_daily(cfg["lat"], cfg["lon"], f"{prev_yr}-01-01", fc_end_s)
     except Exception as e:
         aq_all = {}
         errors.append(f"Open-Meteo / CAMS 空品資料抓取失敗：{type(e).__name__}")
+    time.sleep(0.3)
 
     months = [f"{m:02d}" for m in range(1, 13)]
     m_labels = [f"{m}月" for m in range(1, 13)]
