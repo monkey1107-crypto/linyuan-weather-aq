@@ -1,4 +1,4 @@
-"""Generate Linyuan Air Quality + Weather (Temp/Humidity) HTML Dashboard for GitHub Pages."""
+"""Generate Linyuan & Xiaogang Air Quality + Weather (Temp/Humidity) HTML Dashboards for GitHub Pages."""
 import json
 import os
 import sys
@@ -8,11 +8,30 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 TZ = timezone(timedelta(hours=8))
-LAT, LON = 22.509736, 120.38671
-STATION_NAME = "林園"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(BASE_DIR, "dist")
-HTML_OUT = os.path.join(OUT_DIR, "index.html")
+
+# Coordinates are official public MOENV monitoring station coordinates (not personal locations).
+DISTRICTS = [
+    {
+        "id": "linyuan",
+        "filename": "index.html",
+        "title": "高雄市林園區",
+        "cwa_town": "林園區",
+        "moenv_station": "林園",
+        "lat": 22.4795,
+        "lon": 120.41175,
+    },
+    {
+        "id": "xiaogang",
+        "filename": "xiaogang.html",
+        "title": "高雄市小港區",
+        "cwa_town": "小港區",
+        "moenv_station": "小港",
+        "lat": 22.565832,
+        "lon": 120.33774,
+    },
+]
 
 
 def get_env(name):
@@ -35,26 +54,26 @@ def fetch_json(url):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_moenv_realtime():
+def fetch_moenv_all():
     key = get_env("MOENV_API_KEY")
     if not key:
-        return None
+        raise RuntimeError("MOENV_API_KEY 未設定")
     params = urllib.parse.urlencode({"api_key": key, "format": "json", "limit": "200"})
     data = fetch_json(f"https://data.moenv.gov.tw/api/v2/aqx_p_432?{params}")
     recs = data if isinstance(data, list) else data.get("records", [])
-    for r in recs:
-        if r.get("sitename") == STATION_NAME:
-            return r
-    return None
+    return {r.get("sitename"): r for r in recs if r.get("sitename")}
 
 
-def fetch_cwa_72h():
+def fetch_cwa_72h(town_name):
     key = get_env("CWA_API_KEY")
     if not key:
-        return []
-    params = urllib.parse.urlencode({"Authorization": key, "LocationName": "林園區", "format": "JSON"})
+        raise RuntimeError("CWA_API_KEY 未設定")
+    params = urllib.parse.urlencode({"Authorization": key, "LocationName": town_name, "format": "JSON"})
     data = fetch_json(f"https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-D0047-065?{params}")
-    loc = data["records"]["Locations"][0]["Location"][0]
+    locs = data["records"]["Locations"][0]["Location"]
+    if not locs:
+        raise RuntimeError(f"CWA 查無 {town_name} 資料")
+    loc = locs[0]
     elems = {we["ElementName"]: we["Time"] for we in loc["WeatherElement"]}
     daily = defaultdict(lambda: {"t": [], "rh": []})
     for item in elems.get("溫度", []):
@@ -76,10 +95,10 @@ def fetch_cwa_72h():
     return out
 
 
-def fetch_weather_daily(start_date, end_date):
+def fetch_weather_daily(lat, lon, start_date, end_date):
     url = (
         f"https://archive-api.open-meteo.com/v1/archive"
-        f"?latitude={LAT}&longitude={LON}"
+        f"?latitude={lat}&longitude={lon}"
         f"&start_date={start_date}&end_date={end_date}"
         f"&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,relative_humidity_2m_mean,precipitation_sum"
         f"&timezone=Asia%2FTaipei"
@@ -97,10 +116,10 @@ def fetch_weather_daily(start_date, end_date):
     return out
 
 
-def fetch_aq_daily(start_date, end_date):
+def fetch_aq_daily(lat, lon, start_date, end_date):
     url = (
         f"https://air-quality-api.open-meteo.com/v1/air-quality"
-        f"?latitude={LAT}&longitude={LON}"
+        f"?latitude={lat}&longitude={lon}"
         f"&start_date={start_date}&end_date={end_date}"
         f"&hourly=pm2_5,pm10,us_aqi,ozone"
         f"&timezone=Asia%2FTaipei"
@@ -129,18 +148,18 @@ def avg(vals):
     return round(sum(v) / len(v), 1) if v else None
 
 
-def delta_pill(diff, unit, invert_good=False):
+def delta_pill(diff, unit, invert_good=False, label_prefix="模型昨日均值"):
     if diff is None:
-        return ""
+        return '<span class="pill pill-neutral">無昨日對比</span>'
     if abs(diff) < 0.05:
-        return '<span class="pill pill-neutral">持平</span>'
+        return f'<span class="pill pill-neutral">持平（較{label_prefix}）</span>'
     is_up = diff > 0
     arrow = "▲" if is_up else "▼"
     if invert_good:
         cls = "pill-warn" if is_up else "pill-good"
     else:
         cls = "pill-info"
-    return f'<span class="pill {cls}">{arrow} {diff:+.1f}{unit}</span>'
+    return f'<span class="pill {cls}">{arrow} {diff:+.1f}{unit}（較{label_prefix}）</span>'
 
 
 def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563eb", fc_cur=None, fc_start_idx=None):
@@ -211,8 +230,8 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
     return f'<svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg>'
 
 
-def main():
-    today = datetime.now(TZ).date()
+def build_district_page(cfg, moenv_all, now_dt):
+    today = now_dt.date()
     yday = today - timedelta(days=1)
     cur_yr = today.year
     prev_yr = cur_yr - 1
@@ -220,12 +239,31 @@ def main():
     yday_s = yday.isoformat()
     fc_end_s = (today + timedelta(days=3)).isoformat()
     prev_yday_s = f"{prev_yr}-{yday.strftime('%m-%d')}"
+    build_time_str = now_dt.strftime("%Y-%m-%d %H:%M UTC+8")
+    build_ts_ms = int(now_dt.timestamp() * 1000)
 
-    print(f"Building dashboard for {today_s} (comparing {prev_yr} vs {cur_yr})...")
-    moenv_rt = fetch_moenv_realtime()
-    cwa_72h = fetch_cwa_72h()
-    wx_all = fetch_weather_daily(f"{prev_yr}-01-01", yday_s)
-    aq_all = fetch_aq_daily(f"{prev_yr}-01-01", fc_end_s)
+    errors = []
+    moenv_rt = moenv_all.get(cfg["moenv_station"]) if moenv_all else None
+    if not moenv_rt:
+        errors.append(f"環境部「{cfg['moenv_station']}」測站資料暫缺")
+
+    try:
+        cwa_72h = fetch_cwa_72h(cfg["cwa_town"])
+    except Exception as e:
+        cwa_72h = []
+        errors.append(f"中央氣象署（CWA）72h 預報抓取失敗：{type(e).__name__}")
+
+    try:
+        wx_all = fetch_weather_daily(cfg["lat"], cfg["lon"], f"{prev_yr}-01-01", yday_s)
+    except Exception as e:
+        wx_all = {}
+        errors.append(f"Open-Meteo 歷史天氣抓取失敗：{type(e).__name__}")
+
+    try:
+        aq_all = fetch_aq_daily(cfg["lat"], cfg["lon"], f"{prev_yr}-01-01", fc_end_s)
+    except Exception as e:
+        aq_all = {}
+        errors.append(f"Open-Meteo / CAMS 空品資料抓取失敗：{type(e).__name__}")
 
     months = [f"{m:02d}" for m in range(1, 13)]
     m_labels = [f"{m}月" for m in range(1, 13)]
@@ -257,13 +295,18 @@ def main():
     ytd_prev_aq = [aq_all[k] for k in aq_all if f"{prev_yr}-01-01" <= k <= prev_yday_s]
     ytd_cur_aq = [aq_all[k] for k in aq_all if f"{cur_yr}-01-01" <= k <= yday_s]
 
+    def diff_str(a, b, unit="", digits=1):
+        if a is None or b is None:
+            return "-"
+        return f"{a - b:+.{digits}f}{unit}"
+
     kpi = {
         "t_prev": avg([x["t_mean"] for x in ytd_prev_wx]),
         "t_cur": avg([x["t_mean"] for x in ytd_cur_wx]),
         "rh_prev": avg([x["rh_mean"] for x in ytd_prev_wx]),
         "rh_cur": avg([x["rh_mean"] for x in ytd_cur_wx]),
-        "rain_prev": round(sum(x["rain"] for x in ytd_prev_wx), 0),
-        "rain_cur": round(sum(x["rain"] for x in ytd_cur_wx), 0),
+        "rain_prev": round(sum(x["rain"] for x in ytd_prev_wx), 0) if ytd_prev_wx else None,
+        "rain_cur": round(sum(x["rain"] for x in ytd_cur_wx), 0) if ytd_cur_wx else None,
         "pm25_prev": avg([x["pm25"] for x in ytd_prev_aq]),
         "pm25_cur": avg([x["pm25"] for x in ytd_cur_aq]),
         "aqi_prev": avg([x["aqi"] for x in ytd_prev_aq]),
@@ -285,7 +328,6 @@ def main():
     cwa_map = {x["date"]: x for x in cwa_72h}
 
     for i, md in enumerate(recent_mds):
-        # Handle year boundary cleanly if today is in January
         d_cur_obj = (today - timedelta(days=29)) + timedelta(days=i)
         k_cur = d_cur_obj.isoformat()
         k_prev = f"{d_cur_obj.year - 1}-{md}"
@@ -329,10 +371,10 @@ def main():
     svg_rh_yr = svg_chart(m_labels, m_cur_rh, m_prev_rh, 60, 90, "%", "var(--c-rh)")
 
     rt_aqi = moenv_rt.get("aqi", "-") if moenv_rt else "-"
-    rt_status = moenv_rt.get("status", "-") if moenv_rt else "-"
+    rt_status = moenv_rt.get("status", "無資料") if moenv_rt else "無資料"
     rt_pm25 = moenv_rt.get("pm2.5", "-") if moenv_rt else "-"
     rt_pm10 = moenv_rt.get("pm10", "-") if moenv_rt else "-"
-    rt_time = moenv_rt.get("publishtime", today_s) if moenv_rt else today_s
+    rt_time = moenv_rt.get("publishtime", "暫缺") if moenv_rt else "暫缺"
     rt_wind = moenv_rt.get("wind_speed", "-") if moenv_rt else "-"
 
     today_cwa = cwa_map.get(today_s, {})
@@ -350,8 +392,8 @@ def main():
     rh_diff_yday = round(today_rh - yday_rh, 1) if (today_rh is not None and yday_rh is not None) else None
 
     m_rows = ""
+    fmt = lambda v, s="": f"{v}{s}" if v is not None else "-"
     for i, lbl in enumerate(m_labels):
-        fmt = lambda v, s="": f"{v}{s}" if v is not None else "-"
         m_rows += (
             f"<tr><td>{lbl}</td>"
             f"<td>{fmt(m_prev_pm25[i])}</td><td><b>{fmt(m_cur_pm25[i])}</b></td>"
@@ -361,6 +403,17 @@ def main():
             f"<td>{fmt(m_prev_rain[i])}</td><td><b>{fmt(m_cur_rain[i])}</b></td></tr>\n"
         )
 
+    nav_links = []
+    for d in DISTRICTS:
+        active = "active" if d["id"] == cfg["id"] else ""
+        nav_links.append(f'<a class="nav-pill {active}" href="{d["filename"]}">📍 {d["title"]}</a>')
+    nav_html = "\n      ".join(nav_links)
+
+    err_banner = ""
+    if errors:
+        err_items = "；".join(errors)
+        err_banner = f'<div class="alert-banner">⚠️ <b>部分資料抓取異常</b>：{err_items}（其餘欄位仍照常顯示）。</div>'
+
     range_label = f"{recent_mds[0]} ～ {recent_mds[-1]}"
     ytd_label = f"01-01 ～ {yday.strftime('%m-%d')}"
 
@@ -369,7 +422,7 @@ def main():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>高雄市林園區 {prev_yr} vs {cur_yr} 空品與天氣溫濕度趨勢</title>
+<title>{cfg['title']} {prev_yr} vs {cur_yr} 空品與天氣溫濕度趨勢</title>
 <style>
   :root {{
     --bg: #f1f5f9;
@@ -440,6 +493,30 @@ def main():
     padding: 0 12px 24px;
     transition: background 0.2s, color 0.2s;
   }}
+  .top-bar {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }}
+  .nav-group {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+  .nav-pill {{
+    text-decoration: none;
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 13px;
+    font-weight: 600;
+  }}
+  .nav-pill.active {{
+    background: var(--live-border);
+    color: #fff;
+    border-color: var(--live-border);
+  }}
   .card {{
     background: var(--card);
     border: 1px solid var(--border);
@@ -453,17 +530,29 @@ def main():
     border: 2px solid var(--live-border);
     box-shadow: 0 4px 16px rgba(37, 99, 235, 0.14);
   }}
-  .header-row {{
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
+  .alert-banner {{
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid #ef4444;
+    color: var(--text);
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    margin-bottom: 14px;
+    line-height: 1.5;
   }}
   h1 {{ font-size: 20px; margin: 0 0 4px; line-height: 1.3; }}
-  h2 {{ font-size: 16px; margin: 0 0 10px; line-height: 1.35; }}
-  .sub {{ color: var(--muted); font-size: 12.5px; margin: 0; line-height: 1.45; }}
+  h2 {{ font-size: 16px; margin: 0 0 8px; line-height: 1.35; }}
+  .sub {{ color: var(--muted); font-size: 12.5px; margin: 0 0 10px; line-height: 1.5; }}
+  .note-box {{
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--kpi-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-top: 10px;
+    line-height: 1.55;
+  }}
   .theme-btn {{
     background: var(--card);
     color: var(--text);
@@ -478,7 +567,7 @@ def main():
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 700;
     color: var(--live-border);
     margin-bottom: 10px;
@@ -590,6 +679,16 @@ def main():
   }}
   .ext-link:hover {{ border-color: var(--live-border); }}
   .ext-sub {{ font-size: 11.5px; font-weight: 400; color: var(--muted); display: block; margin-top: 2px; }}
+  .license-footer {{
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.65;
+    padding: 12px 16px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }}
+  .license-footer a {{ color: var(--live-border); }}
   svg {{ display: block; width: 100%; height: auto; }}
   .table-wrap {{
     overflow-x: auto;
@@ -614,92 +713,103 @@ def main():
 </style>
 </head>
 <body>
-<div class="card live-card">
-  <div class="header-row">
-    <div>
-      <h1>高雄市林園區 空品與天氣溫濕度趨勢</h1>
-      <p class="sub">更新時間：{rt_time}｜MOENV 林園測站 ＋ CWA 72h 預報 ＋ Open-Meteo</p>
-    </div>
-    <button class="theme-btn" id="themeBtn" onclick="cycleTheme()">🌓 主題：自動</button>
+<div class="top-bar">
+  <div class="nav-group">
+    {nav_html}
   </div>
-  <div class="live-badge"><span class="live-dot"></span> 即時現況(對比昨日均值)</div>
+  <button class="theme-btn" id="themeBtn" onclick="cycleTheme()">🌓 主題：自動</button>
+</div>
+
+<div id="staleBanner" class="alert-banner" style="display:none;"></div>
+{err_banner}
+
+<div class="card live-card">
+  <h1>{cfg['title']} 空品與天氣溫濕度趨勢</h1>
+  <p class="sub">
+    環境部「{cfg['moenv_station']}」測站資料時間：<b>{rt_time}</b> ｜ 頁面建置：{build_time_str}（每 3 小時自動更新）<br>
+    模型格點採環境部官方測站公開座標（{cfg['lat']}°N, {cfg['lon']}°E）
+  </p>
+  <div class="live-badge"><span class="live-dot"></span> 測站現況與模型昨日對比</div>
   <div class="live-grid">
     <div class="live-item">
-      <div class="l">即時 AQI（{rt_status}）</div>
+      <div class="l">測站實測 台灣 AQI（{rt_status}）</div>
       <div class="v">{rt_aqi}</div>
       <div class="sub-v">PM10: {rt_pm10} ｜ 風速 {rt_wind} m/s</div>
     </div>
     <div class="live-item">
-      <div class="l">即時 PM2.5</div>
+      <div class="l">測站實測 PM2.5</div>
       <div class="v" style="color:var(--c-pm25)">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
       {delta_pill(pm25_diff_yday, " μg/m³", invert_good=True)}
     </div>
     <div class="live-item">
-      <div class="l">今日氣溫（CWA）</div>
+      <div class="l">今日預報氣溫（CWA）</div>
       <div class="v" style="color:var(--c-temp)">{today_t if today_t is not None else '-'}°C</div>
       {delta_pill(t_diff_yday, "°C")}
     </div>
     <div class="live-item">
-      <div class="l">今日相對濕度（CWA）</div>
+      <div class="l">今日預報濕度（CWA）</div>
       <div class="v" style="color:var(--c-rh)">{today_rh if today_rh is not None else '-'}%</div>
       {delta_pill(rh_diff_yday, "%")}
     </div>
   </div>
+  <div class="note-box">
+    ℹ️ <b>指標區分說明</b>：上方「測站實測」為環境部 {cfg['moenv_station']}測站觀測值（台灣 AQI 計算基準）；下方歷史趨勢、年均值及「較模型昨日均值」變化量則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者口徑不同，僅供趨勢參考。
+  </div>
 </div>
 
 <div class="card">
-  <h2>1. 近 30 天現況 ＋ 未來 72h 預估趨勢（{range_label}）</h2>
+  <h2>1. 近 30 天模型估算現況 ＋ 未來 72h 預估趨勢（{range_label}）</h2>
   <div class="legend">
-    <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} 現況</span>
-    <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 未來 72h 預估</span>
-    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期歷史</span>
+    <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} PM2.5（模型估算）</span>
+    <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 72h 預估（CAMS）</span>
+    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期模型估算</span>
   </div>
   {svg_recent_pm25}
 
   <div class="legend" style="margin-top:12px;">
-    <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫現況</span>
+    <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫（模型估算）</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估（CWA）</span>
-    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期歷史</span>
+    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期模型估算</span>
   </div>
   {svg_recent_t}
 
   <div class="legend" style="margin-top:12px;">
-    <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度現況</span>
+    <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度（模型估算）</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估（CWA）</span>
-    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期歷史</span>
+    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期模型估算</span>
   </div>
   {svg_recent_rh}
 </div>
 
 <details class="hist-box">
   <summary>
-    <span>▼ 歷史資訊（{prev_yr} vs {cur_yr} 年度對照、累積降雨量與月度趨勢）</span>
+    <span>▼ 歷史資訊（{prev_yr} vs {cur_yr} 模型估算年度對照、累積降雨量與月度趨勢）</span>
     <span class="hist-hint">點擊展開／收合</span>
   </summary>
   <div class="hist-body">
     <div class="kpis">
-      <div class="kpi"><div class="v">{kpi['pm25_cur']}</div><div class="d">{prev_yr}: {kpi['pm25_prev']} ({kpi['pm25_cur']-kpi['pm25_prev']:+.1f})</div><div class="l">年均 PM2.5 (μg/m³)</div></div>
-      <div class="kpi"><div class="v">{kpi['aqi_cur']}</div><div class="d">{prev_yr}: {kpi['aqi_prev']} ({kpi['aqi_cur']-kpi['aqi_prev']:+.1f})</div><div class="l">年均 US AQI</div></div>
-      <div class="kpi"><div class="v">{kpi['t_cur']}°C</div><div class="d">{prev_yr}: {kpi['t_prev']}°C ({kpi['t_cur']-kpi['t_prev']:+.1f})</div><div class="l">年均氣溫</div></div>
-      <div class="kpi"><div class="v">{kpi['rh_cur']}%</div><div class="d">{prev_yr}: {kpi['rh_prev']}% ({kpi['rh_cur']-kpi['rh_prev']:+.1f})</div><div class="l">年均相對濕度</div></div>
-      <div class="kpi"><div class="v">{kpi['rain_cur']:.0f}mm</div><div class="d">{prev_yr}: {kpi['rain_prev']:.0f}mm ({kpi['rain_cur']-kpi['rain_prev']:+.0f})</div><div class="l">累積降雨量 ({ytd_label})</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['pm25_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['pm25_prev'])} ({diff_str(kpi['pm25_cur'], kpi['pm25_prev'])})</div><div class="l">年均 PM2.5 模型估算 (μg/m³)</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['aqi_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['aqi_prev'])} ({diff_str(kpi['aqi_cur'], kpi['aqi_prev'])})</div><div class="l">年均 US AQI（模型估算）</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['t_cur'],'°C')}</div><div class="d">{prev_yr}: {fmt(kpi['t_prev'],'°C')} ({diff_str(kpi['t_cur'], kpi['t_prev'], '°C')})</div><div class="l">年均氣溫（模型估算）</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['rh_cur'],'%')}</div><div class="d">{prev_yr}: {fmt(kpi['rh_prev'],'%')} ({diff_str(kpi['rh_cur'], kpi['rh_prev'], '%')})</div><div class="l">年均濕度（模型估算）</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['rain_cur'],'mm')}</div><div class="d">{prev_yr}: {fmt(kpi['rain_prev'],'mm')} ({diff_str(kpi['rain_cur'], kpi['rain_prev'], 'mm', 0)})</div><div class="l">累積降雨量 ({ytd_label} 模型)</div></div>
     </div>
 
-    <h2>2. {prev_yr} vs {cur_yr} 全年月度 PM2.5 歷史趨勢</h2>
+    <h2>2. {prev_yr} vs {cur_yr} 全年月度 PM2.5 歷史趨勢（CAMS 模型估算）</h2>
     <div class="legend"><span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr}</span><span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr}</span></div>
     {svg_pm25_yr}
 
-    <h2 style="margin-top:16px;">3. {prev_yr} vs {cur_yr} 全年月度氣溫與相對濕度歷史趨勢</h2>
+    <h2 style="margin-top:16px;">3. {prev_yr} vs {cur_yr} 全年月度氣溫與相對濕度歷史趨勢（模型估算）</h2>
     <div class="legend"><span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫</span><span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期</span></div>
     {svg_temp_yr}
     <div class="legend" style="margin-top:12px;"><span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度</span><span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期</span></div>
     {svg_rh_yr}
 
-    <h2 style="margin-top:16px;">4. {prev_yr} vs {cur_yr} 各月統計對照表（截至 {yday.strftime('%m-%d')}）</h2>
+    <h2 style="margin-top:16px;">4. {prev_yr} vs {cur_yr} 各月統計對照表（模型估算，截至 {yday.strftime('%m-%d')}）</h2>
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>月份</th><th>{prev_yr} PM2.5</th><th>{cur_yr} PM2.5</th><th>{prev_yr} AQI</th><th>{cur_yr} AQI</th><th>{prev_yr} 均溫</th><th>{cur_yr} 均溫</th><th>{prev_yr} 濕度</th><th>{cur_yr} 濕度</th><th>{prev_yr} 雨量</th><th>{cur_yr} 雨量</th></tr>
+          <tr><th>月份</th><th>{prev_yr} PM2.5</th><th>{cur_yr} PM2.5</th><th>{prev_yr} US AQI</th><th>{cur_yr} US AQI</th><th>{prev_yr} 均溫</th><th>{cur_yr} 均溫</th><th>{prev_yr} 濕度</th><th>{cur_yr} 濕度</th><th>{prev_yr} 雨量</th><th>{cur_yr} 雨量</th></tr>
         </thead>
         <tbody>{m_rows}</tbody>
       </table>
@@ -724,6 +834,13 @@ def main():
   </div>
 </details>
 
+<div class="license-footer">
+  <b>資料來源與授權聲明：</b><br>
+  • 氣象預報（<code>F-D0047-065</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
+  • 測站實測（<code>aqx_p_432</code>）：資料取自 <b>環境部（MOENV）環境資料開放平臺</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
+  • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。
+</div>
+
 <script>
 const MODES = ["auto", "light", "dark"];
 const LABELS = {{ auto: "🌓 主題：自動", light: "☀️ 主題：淺色", dark: "🌙 主題：深色" }};
@@ -740,16 +857,48 @@ function cycleTheme() {{
   applyTheme(next);
 }}
 applyTheme(localStorage.getItem("themeMode") || "auto");
+
+(function checkStale() {{
+  const buildMs = {build_ts_ms};
+  const ageHrs = (Date.now() - buildMs) / 3600000;
+  if (ageHrs > 6) {{
+    const el = document.getElementById("staleBanner");
+    el.style.display = "block";
+    el.innerHTML = "⚠️ <b>資料可能已過期</b>：本頁面已超過 " + Math.floor(ageHrs) + " 小時未更新（最後建置：{build_time_str}），請檢查 GitHub Actions 排程是否正常運作。";
+  }}
+}})();
 </script>
 </body>
 </html>"""
-    os.makedirs(OUT_DIR, exist_ok=True)
-    with open(HTML_OUT, "w", encoding="utf-8") as f:
+    out_path = os.path.join(OUT_DIR, cfg["filename"])
+    with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
+    print(f"Generated {out_path} (errors={len(errors)})")
+    return errors
+
+
+def main():
+    now_dt = datetime.now(TZ)
+    os.makedirs(OUT_DIR, exist_ok=True)
     with open(os.path.join(OUT_DIR, ".nojekyll"), "w", encoding="utf-8") as f:
         f.write("")
 
-    print("Generated:", HTML_OUT)
+    moenv_all = {}
+    moenv_ok = True
+    try:
+        moenv_all = fetch_moenv_all()
+    except Exception as e:
+        moenv_ok = False
+        print(f"WARN: MOENV fetch failed: {type(e).__name__}", file=sys.stderr)
+
+    all_errors = []
+    for cfg in DISTRICTS:
+        errs = build_district_page(cfg, moenv_all, now_dt)
+        all_errors.extend(errs)
+
+    # Only fail the workflow if all major sources failed on every district
+    if not moenv_ok and len(all_errors) >= len(DISTRICTS) * 3:
+        raise SystemExit("All data sources failed; aborting deploy.")
 
 
 if __name__ == "__main__":
