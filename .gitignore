@@ -3,4 +3,6 @@ __pycache__/
 .env
 dist/
 rss_cache.json
+moenv_history.json
+
 

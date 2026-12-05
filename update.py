@@ -13,15 +13,18 @@ import rss_pipeline
 TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(BASE_DIR, "dist")
+MOENV_HIST_FILE = os.path.join(BASE_DIR, "moenv_history.json")
 
-# Coordinates are official public MOENV monitoring station coordinates (not personal locations).
+# Coordinates are official public MOENV monitoring station coordinates (or CWA township center where no station exists).
 DISTRICTS = [
     {
         "id": "linyuan",
         "filename": "index.html",
         "title": "高雄市林園區",
         "cwa_town": "林園區",
+        "cwa_dataset": "F-D0047-065",
         "moenv_station": "林園",
+        "moenv_note": "",
         "lat": 22.4795,
         "lon": 120.41175,
     },
@@ -30,9 +33,33 @@ DISTRICTS = [
         "filename": "xiaogang.html",
         "title": "高雄市小港區",
         "cwa_town": "小港區",
+        "cwa_dataset": "F-D0047-065",
         "moenv_station": "小港",
+        "moenv_note": "",
         "lat": 22.565832,
         "lon": 120.33774,
+    },
+    {
+        "id": "daliao",
+        "filename": "daliao.html",
+        "title": "高雄市大寮區",
+        "cwa_town": "大寮區",
+        "cwa_dataset": "F-D0047-065",
+        "moenv_station": "大寮",
+        "moenv_note": "",
+        "lat": 22.564137,
+        "lon": 120.42531,
+    },
+    {
+        "id": "donggang",
+        "filename": "donggang.html",
+        "title": "屏東縣東港鎮",
+        "cwa_town": "東港鎮",
+        "cwa_dataset": "F-D0047-033",
+        "moenv_station": "林園",
+        "moenv_note": "（無東港站，採鄰近林園站參考）",
+        "lat": 22.468431,
+        "lon": 120.446219,
     },
 ]
 
@@ -67,12 +94,62 @@ def fetch_moenv_all():
     return {r.get("sitename"): r for r in recs if r.get("sitename")}
 
 
-def fetch_cwa_72h(town_name):
+def update_moenv_history(moenv_all, now_dt):
+    """Maintain 48h rolling MOENV station snapshots for yesterday-same-hour comparison."""
+    hist = {}
+    if os.path.exists(MOENV_HIST_FILE):
+        try:
+            with open(MOENV_HIST_FILE, "r", encoding="utf-8") as f:
+                hist = json.load(f)
+        except Exception:
+            hist = {}
+
+    cutoff_ts = (now_dt - timedelta(hours=48)).timestamp()
+    cur_ts = now_dt.timestamp()
+    for st, rec in (moenv_all or {}).items():
+        if st not in ("林園", "小港", "大寮"):
+            continue
+        snaps = [s for s in hist.get(st, []) if s.get("ts", 0) >= cutoff_ts]
+        # Avoid duplicate entries within 45 mins
+        if not snaps or abs(cur_ts - snaps[-1].get("ts", 0)) >= 2700:
+            try:
+                aqi_v = float(rec.get("aqi"))
+            except (TypeError, ValueError):
+                aqi_v = None
+            try:
+                pm25_v = float(rec.get("pm2.5"))
+            except (TypeError, ValueError):
+                pm25_v = None
+            snaps.append({"ts": cur_ts, "pub": rec.get("publishtime", ""), "aqi": aqi_v, "pm25": pm25_v})
+        hist[st] = snaps
+
+    try:
+        with open(MOENV_HIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(hist, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"WARN: failed to save moenv_history.json: {e}", file=sys.stderr)
+    return hist
+
+
+def find_yday_moenv(hist, station, now_dt):
+    """Find snapshot closest to 24h ago (within 22h..26h window)."""
+    target_ts = (now_dt - timedelta(hours=24)).timestamp()
+    best = None
+    best_dist = 999999
+    for s in hist.get(station, []):
+        dist = abs(s.get("ts", 0) - target_ts)
+        if dist <= 2 * 3600 and dist < best_dist:
+            best = s
+            best_dist = dist
+    return best
+
+
+def fetch_cwa_72h(town_name, dataset_id="F-D0047-065"):
     key = get_env("CWA_API_KEY")
     if not key:
         raise RuntimeError("CWA_API_KEY 未設定")
     params = urllib.parse.urlencode({"Authorization": key, "LocationName": town_name, "format": "JSON"})
-    data = fetch_json(f"https://opendata.cwa.gov.tw/api/v1/rest/datastore/F-D0047-065?{params}")
+    data = fetch_json(f"https://opendata.cwa.gov.tw/api/v1/rest/datastore/{dataset_id}?{params}")
     locs = data["records"]["Locations"][0]["Location"]
     if not locs:
         raise RuntimeError(f"CWA 查無 {town_name} 資料")
@@ -87,13 +164,27 @@ def fetch_cwa_72h(town_name):
         d = item["DataTime"][:10]
         daily[d]["rh"].append(float(item["ElementValue"][0]["RelativeHumidity"]))
     out = []
+    today_str = datetime.now(TZ).date().isoformat()
     today_wx = ""
     for item in elems.get("天氣現象", []):
-        if item.get("StartTime", "").startswith(datetime.now(TZ).date().isoformat()):
+        if item.get("StartTime", "").startswith(today_str):
             today_wx = item["ElementValue"][0].get("Weather", "")
             break
     if not today_wx and elems.get("天氣現象"):
         today_wx = elems["天氣現象"][0]["ElementValue"][0].get("Weather", "")
+    today_pops = []
+    for item in elems.get("3小時降雨機率", []):
+        if item.get("StartTime", "").startswith(today_str):
+            try:
+                today_pops.append(float(item["ElementValue"][0]["ProbabilityOfPrecipitation"]))
+            except (TypeError, ValueError, KeyError, IndexError):
+                pass
+    if not today_pops and elems.get("3小時降雨機率"):
+        try:
+            today_pops.append(float(elems["3小時降雨機率"][0]["ElementValue"][0]["ProbabilityOfPrecipitation"]))
+        except (TypeError, ValueError, KeyError, IndexError):
+            pass
+    today_pop = int(round(max(today_pops))) if today_pops else None
     for d in sorted(daily.keys()):
         ts, rhs, hrs = daily[d]["t"], daily[d]["rh"], daily[d]["hours"]
         # The forecast starts at the current hour, so today (and the last day) only cover part of
@@ -108,7 +199,7 @@ def fetch_cwa_72h(town_name):
             "t_max": round(max(ts), 1) if ts else None,
             "rh_avg": round(sum(rhs) / len(rhs), 1) if rhs else None,
         })
-    return out, (today_wx or "多雲")
+    return out, (today_wx or "多雲"), today_pop
 
 
 def fetch_weather_daily(lat, lon, start_date, end_date):
@@ -141,7 +232,7 @@ def fetch_forecast_daily(lat, lon):
     url = (
         f"https://api.open-meteo.com/v1/forecast"
         f"?latitude={lat}&longitude={lon}"
-        f"&daily=temperature_2m_mean,relative_humidity_2m_mean"
+        f"&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,relative_humidity_2m_mean"
         f"&past_days=7&forecast_days=4"
         f"&timezone=Asia%2FTaipei"
     )
@@ -150,6 +241,8 @@ def fetch_forecast_daily(lat, lon):
     for i, dt in enumerate(d["time"]):
         out[dt] = {
             "t_mean": d["temperature_2m_mean"][i],
+            "t_max": d["temperature_2m_max"][i],
+            "t_min": d["temperature_2m_min"][i],
             "rh_mean": d["relative_humidity_2m_mean"][i],
         }
     return out
@@ -338,9 +431,9 @@ def humidity_zone_bar(rh):
     )
 
 
-def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563eb", fc_cur=None, fc_start_idx=None):
-    W, H = 920, 270
-    PL, PR, PT, PB = 24, 60, 34, 50
+def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563eb", fc_cur=None, fc_start_idx=None, zoomed=False, diff_thresh=None):
+    W, H = (760, 290) if zoomed else (920, 270)
+    PL, PR, PT, PB = (28, 56, 42, 46) if zoomed else (24, 60, 34, 50)
     PW, PH = W - PL - PR, H - PT - PB
     n = len(labels)
 
@@ -361,24 +454,48 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
             f'stroke="var(--muted)" stroke-width="1" stroke-dasharray="3,3" opacity="0.6"/>'
         )
         parts.append(
-            f'<text x="{fx + fw/2:.1f}" y="{PT + 14}" text-anchor="middle" '
-            f'font-size="11" font-weight="600" fill="{color_main}">預估</text>'
+            f'<text x="{fx + fw/2:.1f}" y="{PT + 16}" text-anchor="middle" '
+            f'font-size="{13 if zoomed else 11}" font-weight="700" fill="{color_main}">未來 72h 預估</text>'
         )
 
     for k in range(5):
         v = y_min + (y_max - y_min) * k / 4
         y = yp(v)
         parts.append(f'<line x1="{PL}" y1="{y:.1f}" x2="{W-PR}" y2="{y:.1f}" stroke="var(--grid)" stroke-width="1"/>')
-        parts.append(f'<text x="{W-PR+8}" y="{y+5:.1f}" text-anchor="start" font-size="11" fill="var(--muted)">{v:.0f}</text>')
-    parts.append(f'<text x="{W-PR+8}" y="{PT-12}" text-anchor="start" font-size="11" fill="var(--muted)">{unit.strip()}</text>')
+        parts.append(f'<text x="{W-PR+8}" y="{y+5:.1f}" text-anchor="start" font-size="{13 if zoomed else 11}" fill="var(--muted)">{v:.0f}</text>')
+    parts.append(f'<text x="{W-PR+8}" y="{PT-12}" text-anchor="start" font-size="{13 if zoomed else 11}" fill="var(--muted)">{unit.strip()}</text>')
 
-    step_x = 1 if n <= 14 else max(1, n // 9)
+    step_x = 1 if (zoomed or n <= 14) else max(1, n // 9)
     for i, lbl in enumerate(labels):
-        if i % step_x == 0 or i == n - 1:
+        if i % step_x == 0 or i == n - 1 or (fc_start_idx is not None and i == fc_start_idx):
             x = xp(i)
-            parts.append(f'<text x="{x:.1f}" y="{H-PB+26}" text-anchor="middle" font-size="10.5" fill="var(--muted)">{lbl}</text>')
+            parts.append(f'<text x="{x:.1f}" y="{H-PB+24}" text-anchor="middle" font-size="{13 if zoomed else 10.5}" fill="var(--muted)">{lbl}</text>')
 
-    def draw_line(vals, color, dash="", width=2.6, hollow=False):
+    # In zoomed mode, draw explicit vertical difference bars & delta callouts where |cur - prev| >= diff_thresh
+    if zoomed and diff_thresh is not None:
+        for i in range(n):
+            v_cur = obs_cur[i] if obs_cur[i] is not None else (fc_cur[i] if fc_cur else None)
+            v_prev = hist_prev[i]
+            if v_cur is not None and v_prev is not None:
+                diff = v_cur - v_prev
+                if abs(diff) >= diff_thresh:
+                    x = xp(i)
+                    y1, y2 = yp(v_cur), yp(v_prev)
+                    dcol = "#ef4444" if diff > 0 else "#3b82f6"
+                    parts.append(
+                        f'<line x1="{x:.1f}" y1="{y1:.1f}" x2="{x:.1f}" y2="{y2:.1f}" '
+                        f'stroke="{dcol}" stroke-width="3.2" opacity="0.45"/>'
+                    )
+                    ymid = (y1 + y2) / 2
+                    short_u = unit.strip()
+                    if short_u == "μg/m³":
+                        short_u = ""
+                    parts.append(
+                        f'<text x="{x + 5:.1f}" y="{ymid + 4:.1f}" font-size="11.5" font-weight="700" fill="{dcol}">'
+                        f'{diff:+.1f}{short_u}</text>'
+                    )
+
+    def draw_line(vals, color, dash="", width=2.6, hollow=False, show_vals=False):
         seg = []
         for i, v in enumerate(vals):
             if v is not None:
@@ -393,18 +510,26 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
         for i, v in enumerate(vals):
             if v is not None:
                 fill = "var(--card)" if hollow else color
-                sw = ' stroke-width="2"' if hollow else ""
+                sw = ' stroke-width="2.2"' if hollow else ""
+                r = 4.4 if zoomed else 3.4
+                x, y = xp(i), yp(v)
                 parts.append(
-                    f'<circle cx="{xp(i):.1f}" cy="{yp(v):.1f}" r="3.4" fill="{fill}" stroke="{color}"{sw}>'
+                    f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{fill}" stroke="{color}"{sw}>'
                     f'<title>{labels[i]}: {v}{unit}</title></circle>'
                 )
+                if show_vals:
+                    parts.append(
+                        f'<text x="{x:.1f}" y="{y - 9:.1f}" text-anchor="middle" font-size="12" font-weight="700" fill="{color}">'
+                        f'{v:.0f}</text>'
+                    )
 
-    draw_line(hist_prev, "var(--hist-line)", 'stroke-dasharray="2,3"', 1.9, hollow=False)
-    draw_line(obs_cur, color_main, "", 2.8, hollow=False)
+    draw_line(hist_prev, "var(--hist-line)", 'stroke-dasharray="2,3"', 2.1 if zoomed else 1.9, hollow=False, show_vals=False)
+    draw_line(obs_cur, color_main, "", 3.2 if zoomed else 2.8, hollow=False, show_vals=zoomed)
     if fc_cur is not None:
-        draw_line(fc_cur, color_main, 'stroke-dasharray="7,4"', 2.8, hollow=True)
+        draw_line(fc_cur, color_main, 'stroke-dasharray="7,4"', 3.2 if zoomed else 2.8, hollow=True, show_vals=zoomed)
 
-    return f'<div class="chart-scroll"><svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg></div>'
+    wrap_cls = "chart-zoom" if zoomed else "chart-scroll"
+    return f'<div class="{wrap_cls}"><svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg></div>'
 
 
 def build_rss_html(rss_items, district_id):
@@ -414,20 +539,18 @@ def build_rss_html(rss_items, district_id):
 
     def badge_for(it):
         tags = it.get("district_tags", [])
-        if "linyuan" in tags and "xiaogang" in tags:
-            b = '<span class="rtag rtag-core">林園・小港</span>'
-        elif district_id == "linyuan" and "linyuan" in tags:
-            b = '<span class="rtag rtag-core">林園</span>'
-        elif district_id == "xiaogang" and "xiaogang" in tags:
-            b = '<span class="rtag rtag-core">小港</span>'
-        elif "linyuan" in tags:
-            b = '<span class="rtag rtag-sub">林園</span>'
-        elif "xiaogang" in tags:
-            b = '<span class="rtag rtag-sub">小港</span>'
-        elif "nearby" in tags:
-            b = '<span class="rtag rtag-near">鄰近</span>'
+        labels_map = [("linyuan", "林園"), ("xiaogang", "小港"), ("daliao", "大寮"), ("donggang", "東港")]
+        if district_id in tags:
+            lbl = dict(labels_map).get(district_id, district_id)
+            b = f'<span class="rtag rtag-core">{lbl}</span>'
         else:
-            b = '<span class="rtag rtag-all">全高雄</span>'
+            sub_lbls = [lbl for k, lbl in labels_map if k in tags]
+            if sub_lbls:
+                b = f'<span class="rtag rtag-sub">{"・".join(sub_lbls)}</span>'
+            elif "nearby" in tags:
+                b = '<span class="rtag rtag-near">鄰近・市區</span>'
+            else:
+                b = '<span class="rtag rtag-all">全高雄</span>'
         if it.get("priority_tag"):
             b += f'<span class="rtag rtag-alert">{htmlmod.escape(it["priority_tag"])}</span>'
         return b
@@ -466,7 +589,7 @@ def build_rss_html(rss_items, district_id):
     )
 
 
-def build_district_page(cfg, moenv_all, rss_items, now_dt):
+def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     today = now_dt.date()
     yday = today - timedelta(days=1)
     cur_yr = today.year
@@ -484,9 +607,9 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
         errors.append(f"環境部「{cfg['moenv_station']}」測站資料暫缺")
 
     try:
-        cwa_72h, today_wx = fetch_cwa_72h(cfg["cwa_town"])
+        cwa_72h, today_wx, today_pop = fetch_cwa_72h(cfg["cwa_town"], cfg.get("cwa_dataset", "F-D0047-065"))
     except Exception as e:
-        cwa_72h, today_wx = [], "多雲"
+        cwa_72h, today_wx, today_pop = [], "多雲", None
         errors.append(f"中央氣象署（CWA）72h 預報抓取失敗：{type(e).__name__}")
 
     try:
@@ -562,7 +685,7 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
         recent_mds.append(cur_d.strftime("%m-%d"))
         cur_d += timedelta(days=1)
 
-    fc_start_idx = recent_mds.index(yday.strftime("%m-%d"))
+    fc_start_idx = recent_mds.index(today.strftime("%m-%d"))
 
     r_pm25_obs, r_pm25_fc, r_pm25_prev = [], [], []
     r_rh_obs, r_rh_fc, r_rh_prev = [], [], []
@@ -613,6 +736,15 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
     svg_recent_t = svg_chart(recent_mds, r_t_obs, r_t_prev, 15, 35, "°C", "var(--c-temp)", r_t_fc, fc_start_idx)
     svg_recent_rh = svg_chart(recent_mds, r_rh_obs, r_rh_prev, 55, 95, "%", "var(--c-rh)", r_rh_fc, fc_start_idx)
 
+    # Zoomed-in view: ~2x forecast window (past 6 days + today + 3d forecast = 10 days) for mobile clarity
+    z_start = max(0, fc_start_idx - 6)
+    z_mds = recent_mds[z_start:]
+    z_fc_idx = fc_start_idx - z_start
+    z_range_label = f"{z_mds[0]} ～ {z_mds[-1]}"
+    svg_zoom_pm25 = svg_chart(z_mds, r_pm25_obs[z_start:], r_pm25_prev[z_start:], 0, 45, " μg/m³", "var(--c-pm25)", r_pm25_fc[z_start:], z_fc_idx, zoomed=True, diff_thresh=5.0)
+    svg_zoom_t = svg_chart(z_mds, r_t_obs[z_start:], r_t_prev[z_start:], 15, 35, "°C", "var(--c-temp)", r_t_fc[z_start:], z_fc_idx, zoomed=True, diff_thresh=2.0)
+    svg_zoom_rh = svg_chart(z_mds, r_rh_obs[z_start:], r_rh_prev[z_start:], 55, 95, "%", "var(--c-rh)", r_rh_fc[z_start:], z_fc_idx, zoomed=True, diff_thresh=8.0)
+
     svg_pm25_yr = svg_chart(m_labels, m_cur_pm25, m_prev_pm25, 0, 40, " μg/m³", "var(--c-pm25)")
     svg_temp_yr = svg_chart(m_labels, m_cur_t, m_prev_t, 15, 35, "°C", "var(--c-temp)")
     svg_rh_yr = svg_chart(m_labels, m_cur_rh, m_prev_rh, 60, 90, "%", "var(--c-rh)")
@@ -623,6 +755,7 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
 
     rt_aqi = rt("aqi")
     rt_status = rt("status", "無資料")
+    rt_pollutant = rt("pollutant", "")
     rt_pm25 = rt("pm2.5")
     rt_pm25_avg = rt("pm2.5_avg")
     rt_pm10 = rt("pm10")
@@ -631,13 +764,36 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
     rt_wind_dir = rt("wind_direc", "")
     wind_html = wind_info_html(rt_wind_dir, rt_wind)
 
+    try:
+        aqi_num = float(rt_aqi)
+    except (TypeError, ValueError):
+        aqi_num = None
+    pollutant_html = f'<div class="sub-v">指標：{rt_pollutant}</div>' if (aqi_num is not None and aqi_num > 50 and rt_pollutant) else ""
+
+    yday_snap = find_yday_moenv(moenv_hist, cfg["moenv_station"], now_dt)
+    try:
+        aqi_diff_yday = round(float(rt_aqi) - yday_snap["aqi"], 1) if (yday_snap and yday_snap.get("aqi") is not None) else None
+    except (TypeError, ValueError):
+        aqi_diff_yday = None
+    try:
+        pm25_diff_yday = round(float(rt_pm25) - yday_snap["pm25"], 1) if (yday_snap and yday_snap.get("pm25") is not None) else None
+    except (TypeError, ValueError):
+        pm25_diff_yday = None
+
+    aqi_delta_html = delta_pill(aqi_diff_yday, "", invert_good=True, label_prefix="昨日同時段") if aqi_diff_yday is not None else '<span class="pill pill-neutral">較昨日資料累積中</span>'
+    pm25_delta_html = delta_pill(pm25_diff_yday, " μg/m³", invert_good=True, label_prefix="昨日同時段") if pm25_diff_yday is not None else '<span class="pill pill-neutral">較昨日資料累積中</span>'
+
     # Today vs yesterday: same source (Open-Meteo forecast), full-day means on both sides.
     today_t = om_fc.get(today_s, {}).get("t_mean")
+    today_t_min = om_fc.get(today_s, {}).get("t_min")
+    today_t_max = om_fc.get(today_s, {}).get("t_max")
     today_rh = om_fc.get(today_s, {}).get("rh_mean")
     yday_t = om_fc.get(yday_s, {}).get("t_mean")
     yday_rh = om_fc.get(yday_s, {}).get("rh_mean")
     t_diff_yday = round(today_t - yday_t, 1) if (today_t is not None and yday_t is not None) else None
     rh_diff_yday = round(today_rh - yday_rh, 1) if (today_rh is not None and yday_rh is not None) else None
+    t_range_html = f'<div class="sub-v">{today_t_min:.0f}° ～ {today_t_max:.0f}°C</div>' if (today_t_min is not None and today_t_max is not None) else ""
+    pop_html = f'<div class="sub-v">🌧️ 降雨機率 {today_pop}%</div>' if today_pop is not None else ""
     aqi_color, _, aqi_pct = aqi_color_style(rt_aqi, "aqi")
     pm25_color, _, pm25_pct = aqi_color_style(rt_pm25, "pm25")
     wx_icon_html = weather_svg(today_wx)
@@ -1074,22 +1230,27 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
   <div class="live-badge"><span class="live-dot"></span> 即時現況（對比昨日）</div>
   <div class="live-grid">
     <div class="live-item">
-      <div class="l">即時 AQI（{rt_status}）</div>
+      <div class="l">即時 AQI（{rt_status}{cfg.get('moenv_note','')}）</div>
       <div class="v" style="color:{aqi_color};font-size:28px;">{rt_aqi}</div>
       <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"><i class="rh-marker" style="left:{aqi_pct:.0f}%"></i></div>
+      {pollutant_html}
       <div class="sub-v">PM10: {rt_pm10}</div>
       <div class="sub-v">{wind_html}</div>
+      {aqi_delta_html}
     </div>
     <div class="live-item">
       <div class="l">即時 PM2.5</div>
       <div class="v" style="color:{pm25_color}">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
       <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"><i class="rh-marker" style="left:{pm25_pct:.0f}%"></i></div>
       <div class="sub-v">移動平均 {rt_pm25_avg} μg/m³</div>
+      {pm25_delta_html}
     </div>
     <div class="live-item">
       <div class="l">今日天氣與均溫（{today_wx_esc}）</div>
       {wx_icon_html}
       <div class="v" style="color:var(--c-temp)">{today_t if today_t is not None else '-'}°C</div>
+      {t_range_html}
+      {pop_html}
       {delta_pill(t_diff_yday, "°C")}
     </div>
     <div class="live-item">
@@ -1103,28 +1264,58 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
 </div>
 
 <div class="card">
-  <h2>1. 近 30 天現況 ＋ 未來 72h 預估趨勢（{range_label}）</h2>
+  <h2>1. 放大檢視：近期現況 ＋ 未來 72h 預估趨勢（{z_range_label}）</h2>
+  <p class="sub" style="margin-bottom:8px;">數值顯性標示於折線上方；垂直色線標出與去年同期差異顯著處（溫差 ≥2°C、濕差 ≥8%、PM2.5 差 ≥5）</p>
   <div class="legend">
     <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} 現況</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 未來 72h 預估</span>
     <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
-  {svg_recent_pm25}
+  {svg_zoom_pm25}
 
   <div class="legend" style="margin-top:12px;">
     <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫現況</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估</span>
     <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
-  {svg_recent_t}
+  {svg_zoom_t}
 
   <div class="legend" style="margin-top:12px;">
     <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度現況</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估</span>
     <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
-  {svg_recent_rh}
+  {svg_zoom_rh}
 </div>
+
+<details class="hist-box">
+  <summary>
+    <span>▼ 近 30 天完整現況 ＋ 未來 72h 預估趨勢（{range_label}）</span>
+    <span class="hist-hint">點擊展開／收合</span>
+  </summary>
+  <div class="hist-body">
+    <div class="legend">
+      <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} 現況</span>
+      <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 未來 72h 預估</span>
+      <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
+    </div>
+    {svg_recent_pm25}
+
+    <div class="legend" style="margin-top:12px;">
+      <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫現況</span>
+      <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估</span>
+      <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
+    </div>
+    {svg_recent_t}
+
+    <div class="legend" style="margin-top:12px;">
+      <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度現況</span>
+      <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估</span>
+      <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
+    </div>
+    {svg_recent_rh}
+  </div>
+</details>
 
 {rss_section_html}
 
@@ -1188,7 +1379,7 @@ def build_district_page(cfg, moenv_all, rss_items, now_dt):
   </summary>
   <div class="hist-body">
     <div class="note-box" style="margin-top:0;margin-bottom:12px;">
-      • <b>指標口徑區分</b>：上方「即時現況」中的 AQI 與 PM2.5 為環境部「{cfg['moenv_station']}」測站實測值（台灣 AQI 計算基準）；下方歷史趨勢、年均值及「較昨日」變化量則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
+      • <b>指標口徑區分</b>：上方「即時現況」中的 AQI 與 PM2.5 為環境部「{cfg['moenv_station']}」測站實測值（台灣 AQI 計算基準），其中「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
       • <b>座標與更新頻率</b>：模型格點採用環境部官方「{cfg['moenv_station']}」測站公開座標（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。
     </div>
     <div class="license-footer">
@@ -1270,6 +1461,8 @@ def main():
         moenv_ok = False
         print(f"WARN: MOENV fetch failed: {type(e).__name__}", file=sys.stderr)
 
+    moenv_hist = update_moenv_history(moenv_all, now_dt)
+
     rss_items, rss_errs = [], []
     try:
         rss_items, rss_errs = rss_pipeline.run_pipeline(now_dt.date())
@@ -1278,7 +1471,7 @@ def main():
 
     all_errors = []
     for cfg in DISTRICTS:
-        errs = build_district_page(cfg, moenv_all, rss_items, now_dt)
+        errs = build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt)
         all_errors.extend(errs)
 
     # Only fail the workflow if all major sources failed on every district

@@ -28,7 +28,7 @@ RSS_FEEDS = [
         "is_official": False,
         "url": (
             "https://news.google.com/rss/search?q="
-            + urllib.parse.quote("(林園 OR 小港) (活動 OR 市集 OR 導覽 OR 展覽 OR 節慶 OR 音樂) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案")
+            + urllib.parse.quote("高雄 (林園 OR 小港) (活動 OR 市集 OR 導覽 OR 展覽 OR 節慶 OR 音樂) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案 when:30d")
             + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
         ),
     },
@@ -39,9 +39,23 @@ RSS_FEEDS = [
         "type": "rss",
         "is_gnews": True,
         "is_official": False,
+        "max_age_days": 14,
         "url": (
             "https://news.google.com/rss/search?q="
-            + urllib.parse.quote("(林園 OR 小港) (停水 OR 停電 OR 空品 OR 異味 OR 交通管制) -車禍 -酒駕 -詐騙 -房價 -政治")
+            + urllib.parse.quote("高雄 (林園 OR 小港) (停水 OR 停電 OR 空品 OR 異味 OR 交通管制) -車禍 -酒駕 -詐騙 -房價 -政治 when:14d")
+            + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        ),
+    },
+    {
+        "id": "gnews_kaohsiung_major_events",
+        "name": "高雄重大活動",
+        "category": "event",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "url": (
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote("(高雄 OR 夢時代 OR 駁二 OR 衛武營 OR 高雄巨蛋 OR 流行音樂中心) (氣球展 OR 燈會 OR 跨年 OR 音樂節 OR 展覽 OR 市集 OR 煙火 OR 嘉年華) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案 when:30d")
             + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
         ),
     },
@@ -88,13 +102,22 @@ BLACKLIST = {
         "罷免", "藍綠", "政黨", "選戰", "民調", "互嗆", "砲轟", "開嗆",
         "口水戰", "八卦", "外遇", "出軌", "離婚", "星座", "運勢",
         "大樂透", "威力彩", "今彩539", "中獎", "彩券", "開獎",
+        "造勢", "國民黨", "民進黨", "民眾黨", "藍營", "綠營", "團結之夜", "選舉補助款",
     ],
 }
 ALL_BLACKLIST = [w for words in BLACKLIST.values() for w in words]
 
+# Out-of-county false-positive locations (hard drop, never exempted by whitelist)
+OUT_OF_COUNTY_BLACKLIST = [
+    "圓林園", "幻旅林園", "樂林園", "林家花園", "林本源", "林園神助攻",
+    "板橋", "新北", "林口", "彰化", "員林", "台中", "台北",
+]
+
 KW_LINYUAN = ["林園", "中芸", "汕尾", "海洋濕地公園", "林園濕地", "清水巖", "林園工業區", "林園夜市"]
 KW_XIAOGANG = ["小港", "大林蒲", "紅毛港", "鳳鼻頭", "小港社教館", "社教館", "臨海工業區", "高雄國際機場"]
-KW_NEARBY = ["大寮", "鳳山", "衛武營", "前鎮", "草衙", "SKM Park", "夢時代", "東港", "新園"]
+KW_DALIAO = ["大寮", "輔英", "大發工業區", "和發", "鳳林"]
+KW_DONGGANG = ["東港", "東隆宮", "華僑市場", "大鵬灣", "新園"]
+KW_NEARBY = ["鳳山", "衛武營", "前鎮", "草衙", "SKM Park", "夢時代", "駁二", "流行音樂中心", "高雄展覽館", "高雄巨蛋", "氣球展"]
 KW_LIFE_PRIORITY = ["停水", "停電", "空品", "異味", "交通管制"]
 
 TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政府"]
@@ -149,7 +172,7 @@ def is_similar_title(norm_a, norm_b):
     union = bg_a | bg_b
     if not union:
         return False
-    return (len(bg_a & bg_b) / len(union)) >= 0.50
+    return (len(bg_a & bg_b) / len(union)) >= 0.40
 
 
 def parse_dt(dt_str):
@@ -181,6 +204,10 @@ def tag_proximity(item):
         tags.append("linyuan")
     if any(k in hay for k in KW_XIAOGANG):
         tags.append("xiaogang")
+    if any(k in hay for k in KW_DALIAO):
+        tags.append("daliao")
+    if any(k in hay for k in KW_DONGGANG):
+        tags.append("donggang")
     if any(k in hay for k in KW_NEARBY):
         tags.append("nearby")
     item["district_tags"] = tags
@@ -196,6 +223,8 @@ def tag_proximity(item):
 
 def is_blacklisted(title, summary):
     hay = f"{title} {summary}"
+    if any(o in hay for o in OUT_OF_COUNTY_BLACKLIST):
+        return True
     if any(w in hay for w in LIFE_WHITELIST):
         return False
     return any(b in hay for b in ALL_BLACKLIST)
@@ -399,11 +428,21 @@ def run_pipeline(today_date=None):
             parsed = cache.get(fid, [])
             print(f"WARN: feed {fid} failed ({type(e).__name__}), using {len(parsed)} cached items", file=sys.stderr)
 
+        max_days = cfg.get("max_age_days", 30)
+        cutoff_ts = (datetime.combine(today_date, datetime.min.time(), tzinfo=TZ) - timedelta(days=max_days)).timestamp()
         for it in parsed:
+            # Drop stale news older than max_days (14d for local life notices, 30d for others; keep ongoing khh_xml events whose End >= today)
+            if cfg["type"] != "khh_xml":
+                if not it.get("pub_ts") or it["pub_ts"] < cutoff_ts:
+                    continue
             if it.get("is_gnews"):
                 gnews_raw_count += 1
                 if is_blacklisted(it.get("title", ""), it.get("summary", "")):
                     gnews_blacklisted += 1
+                    continue
+            else:
+                # Also drop out-of-county false positives if any non-official feed matches
+                if not it.get("is_official") and any(o in f"{it.get('title','')} {it.get('summary','')}" for o in OUT_OF_COUNTY_BLACKLIST):
                     continue
             tag_proximity(it)
             all_raw.append(it)
@@ -420,29 +459,23 @@ def run_pipeline(today_date=None):
 
 
 def sort_items_for_district(items, district_id):
-    """Sort items with proximity weights for 'linyuan' or 'xiaogang', backfilling >= 5 items."""
+    """Sort items with proximity weights for linyuan/xiaogang/daliao/donggang."""
     def base_weight(it):
         tags = it.get("district_tags", [])
-        if district_id == "linyuan":
-            if "linyuan" in tags:
-                w = 100
-            elif "xiaogang" in tags:
-                w = 70
-            elif "nearby" in tags:
-                w = 40
-            else:
-                w = 0
+        if district_id in tags:
+            w = 100
+        elif district_id == "linyuan" and any(t in tags for t in ("xiaogang", "daliao", "donggang")):
+            w = 70
+        elif district_id == "xiaogang" and any(t in tags for t in ("linyuan", "daliao")):
+            w = 70
+        elif district_id == "daliao" and any(t in tags for t in ("linyuan", "xiaogang", "donggang")):
+            w = 70
+        elif district_id == "donggang" and any(t in tags for t in ("linyuan", "daliao")):
+            w = 70
+        elif any(t in tags for t in ("linyuan", "xiaogang", "daliao", "donggang", "nearby")):
+            w = 40
         else:
-            if "xiaogang" in tags:
-                w = 100
-            elif "linyuan" in tags:
-                w = 70
-            elif "nearby" in tags:
-                w = 40
-            else:
-                w = 0
+            w = 0
         return w + it.get("life_boost", 0)
 
-    ranked = sorted(items, key=lambda it: (base_weight(it), it.get("pub_ts", 0.0)), reverse=True)
-    # Ensure core local >= 5 or backfill with nearby/all-Kaohsiung (ranked already includes nearby & all-Kaohsiung after core!)
-    return ranked
+    return sorted(items, key=lambda it: (base_weight(it), it.get("pub_ts", 0.0)), reverse=True)
