@@ -123,7 +123,8 @@ KW_LINYUAN = ["林園", "中芸", "汕尾", "海洋濕地公園", "林園濕地"
 KW_XIAOGANG = ["小港", "大林蒲", "紅毛港", "鳳鼻頭", "小港社教館", "社教館", "臨海工業區", "高雄國際機場"]
 KW_DALIAO = ["大寮", "輔英", "大發工業區", "和發", "鳳林"]
 KW_DONGGANG = ["東港", "東隆宮", "華僑市場", "大鵬灣", "新園"]
-KW_NEARBY = ["鳳山", "衛武營", "前鎮", "草衙", "SKM Park", "夢時代", "駁二", "流行音樂中心", "高雄展覽館", "高雄巨蛋", "氣球展"]
+KW_NEARBY = ["鳳山", "衛武營", "前鎮", "草衙"]
+KW_CITY_MAJOR = ["夢時代", "駁二", "流行音樂中心", "高雄展覽館", "高雄巨蛋", "氣球展", "SKM Park"]
 KW_LIFE_PRIORITY = ["停水", "停電", "空品", "異味", "交通管制"]
 
 TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政府", "衛生局", "台灣電力", "台水"]
@@ -226,6 +227,8 @@ def tag_proximity(item):
         tags.append("donggang")
     if any(k in hay for k in KW_NEARBY):
         tags.append("nearby")
+    if any(k in hay for k in KW_CITY_MAJOR) or item.get("feed_id") == "gnews_kaohsiung_major_events":
+        tags.append("city_major")
     item["district_tags"] = tags
 
     if any(k in hay for k in KW_LIFE_PRIORITY):
@@ -490,8 +493,12 @@ def sort_items_for_district(items, district_id):
             w = 70
         elif district_id == "donggang" and any(t in tags for t in ("linyuan", "daliao")):
             w = 70
-        elif any(t in tags for t in ("linyuan", "xiaogang", "daliao", "donggang", "nearby")):
-            w = 40
+        elif district_id == "donggang" and "xiaogang" in tags:
+            w = 50
+        elif "nearby" in tags and "city_major" not in tags:
+            w = 30
+        elif "city_major" in tags:
+            w = 5
         else:
             w = 0
         return w + it.get("life_boost", 0)

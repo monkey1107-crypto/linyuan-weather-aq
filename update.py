@@ -356,7 +356,7 @@ def wind_info_html(deg_str, speed_str):
         dirs = ["北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東",
                 "南", "南南西", "西南", "西南西", "西", "西北西", "西北", "北北西"]
         idx = int((deg + 11.25) // 22.5) % 16
-        d_txt = f"{dirs[idx]}風 ({deg:.0f}°)"
+        d_txt = f"{dirs[idx]}風（從{dirs[idx]}吹來，{deg:.0f}°）"
         flow_deg = (deg + 180) % 360
         arrow = (
             f'<svg style="width:14px;height:14px;display:inline-block;vertical-align:-2px;margin-right:3px;'
@@ -565,11 +565,39 @@ def build_rss_html(rss_items, district_id):
             b += f'<span class="rtag rtag-alert">{htmlmod.escape(it["priority_tag"])}</span>'
         return b
 
+    def is_local_item(it):
+        tags = it.get("district_tags", [])
+        if district_id in tags:
+            return True
+        if district_id == "donggang":
+            return any(t in tags for t in ("linyuan", "daliao", "xiaogang"))
+        return any(t in tags for t in ("linyuan", "xiaogang", "daliao", "donggang", "nearby")) and "city_major" not in tags
+
+    # Pre-split: local-priority items first, keeping city_major for event/all tabs
+    local_pool = [it for it in ranked if is_local_item(it)]
+    if len(local_pool) < 5:
+        for it in ranked:
+            if it not in local_pool:
+                local_pool.append(it)
+            if len(local_pool) >= 5:
+                break
+    local_ids = {id(it) for it in local_pool}
+
     rows = []
-    # Cap at top 40 ranked items so the static page stays lightweight and fast
-    for idx, it in enumerate(ranked[:40]):
+    # Cap at top 45 ranked items (ensuring both local_pool and top city_major events are included)
+    seen = set()
+    display_items = []
+    for it in local_pool[:20] + ranked:
+        if id(it) not in seen:
+            seen.add(id(it))
+            display_items.append(it)
+        if len(display_items) >= 45:
+            break
+
+    for idx, it in enumerate(display_items):
         cat = it.get("category", "notice")
         is_life = "1" if (cat == "notice" or it.get("priority_tag") == "民生提醒") else "0"
+        is_local = "1" if id(it) in local_ids else "0"
         title_esc = htmlmod.escape(it.get("title", ""))
         link_esc = htmlmod.escape(it.get("link", "#"))
         media_esc = htmlmod.escape(it.get("media_name") or it.get("source_name") or "")
@@ -577,7 +605,7 @@ def build_rss_html(rss_items, district_id):
         loc_s = f' · 📍{htmlmod.escape(it["location"])}' if it.get("location") else ""
         cat_lbl = "活動" if cat == "event" else "民生"
         rows.append(
-            f'<a class="rss-item" data-idx="{idx}" data-cat="{cat}" data-life="{is_life}" '
+            f'<a class="rss-item" data-idx="{idx}" data-cat="{cat}" data-life="{is_life}" data-local="{is_local}" '
             f'href="{link_esc}" target="_blank" rel="noopener noreferrer">'
             f'<div class="rss-top">{badge_for(it)}<span class="rtag rtag-cat">{cat_lbl}</span>'
             f'<span class="rss-meta">{media_esc} · {pub_s}{loc_s}</span></div>'
@@ -1264,7 +1292,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
       {pm25_delta_html}
     </div>
     <div class="live-item">
-      <div class="l">今日天氣與均溫（{today_wx_esc}）</div>
+      <div class="l">今日天氣與均溫（{today_wx_esc}・預報）</div>
       {wx_icon_html}
       <div class="v" style="color:var(--c-temp)">{today_t if today_t is not None else '-'}°C</div>
       {t_range_html}
@@ -1397,14 +1425,15 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   </summary>
   <div class="hist-body">
     <div class="note-box" style="margin-top:0;margin-bottom:12px;">
-      • <b>指標口徑區分</b>：上方「即時現況」中的 AQI 與 PM2.5 為環境部「{cfg['moenv_station']}」測站實測值（台灣 AQI 計算基準），其中「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
+      • <b>指標口徑與風向說明</b>：上方「即時現況」中的 AQI、PM2.5 與風向（<code>wind_direc</code>）為環境部「{cfg['moenv_station']}」測站實測值（台灣 AQI 計算基準），氣象上「風向＝風從哪裡來」，箭頭指向風吹往的方向；「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；「今日天氣與均溫（預報）」、下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
       • <b>座標與更新頻率</b>：模型格點採用環境部官方「{cfg['moenv_station']}」測站公開座標（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。
     </div>
     <div class="license-footer">
       <b>資料來源與授權聲明：</b><br>
-      • 氣象預報（<code>F-D0047-065</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
+      • 氣象預報（<code>{cfg.get('cwa_dataset','F-D0047-065')}</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
       • 測站實測（<code>aqx_p_432</code>）：資料取自 <b>環境部（MOENV）環境資料開放平臺</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
-      • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。
+      • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。<br>
+      • 在地活動與民生快訊：整合 <b>Google 新聞 RSS</b>（僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）、<b>高雄旅遊網開放資料</b>（<code>EventNgisXML</code>）及 <b>高雄市政府市政新聞開放資料</b>（依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用）。
     </div>
   </div>
 </details>
@@ -1435,8 +1464,9 @@ function filterRss(mode, btn) {{
   items.forEach(el => {{
     const cat = el.getAttribute("data-cat");
     const isLife = el.getAttribute("data-life") === "1";
+    const isLocal = el.getAttribute("data-local") === "1";
     let match = false;
-    if (mode === "local") match = shown < 10;
+    if (mode === "local") match = isLocal && shown < 10;
     else if (mode === "event") match = (cat === "event") && shown < 12;
     else if (mode === "notice") match = isLife && shown < 12;
     else match = shown < 25;
