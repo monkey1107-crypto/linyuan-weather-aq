@@ -244,6 +244,25 @@ def weather_svg(wx_text):
 </svg>'''
 
 
+def wind_info_html(deg_str, speed_str):
+    """Render wind direction compass arrow + Chinese direction + speed."""
+    try:
+        deg = float(deg_str)
+        dirs = ["北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東",
+                "南", "南南西", "西南", "西南西", "西", "西北西", "西北", "北北西"]
+        idx = int((deg + 11.25) // 22.5) % 16
+        d_txt = f"{dirs[idx]}風 ({deg:.0f}°)"
+        flow_deg = (deg + 180) % 360
+        arrow = (
+            f'<svg style="width:14px;height:14px;display:inline-block;vertical-align:-2px;margin-right:3px;'
+            f'transform:rotate({flow_deg:.0f}deg);" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">'
+            f'<path d="M12 2L17 19L12 15L7 19Z" fill="currentColor"/></svg>'
+        )
+        return f"{arrow}{d_txt} ｜ 風速 {speed_str} m/s"
+    except (TypeError, ValueError):
+        return f"風速 {speed_str} m/s"
+
+
 def aqi_color_style(val, kind="aqi"):
     """Return (css_color, level_label, bar_pct) based on Taiwan AQI or PM2.5 thresholds."""
     try:
@@ -548,6 +567,8 @@ def build_district_page(cfg, moenv_all, now_dt):
     rt_pm10 = rt("pm10")
     rt_time = rt("publishtime", "暫缺")
     rt_wind = rt("wind_speed")
+    rt_wind_dir = rt("wind_direc", "")
+    wind_html = wind_info_html(rt_wind_dir, rt_wind)
 
     # Today vs yesterday: same source (Open-Meteo forecast), full-day means on both sides.
     today_t = om_fc.get(today_s, {}).get("t_mean")
@@ -955,7 +976,8 @@ def build_district_page(cfg, moenv_all, now_dt):
       <div class="l">即時 AQI（{rt_status}）</div>
       <div class="v" style="color:{aqi_color};font-size:28px;">{rt_aqi}</div>
       <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"><i class="rh-marker" style="left:{aqi_pct:.0f}%"></i></div>
-      <div class="sub-v">PM10: {rt_pm10} ｜ 風速 {rt_wind} m/s</div>
+      <div class="sub-v">PM10: {rt_pm10}</div>
+      <div class="sub-v">{wind_html}</div>
     </div>
     <div class="live-item">
       <div class="l">即時 PM2.5</div>
