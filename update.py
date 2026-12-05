@@ -148,7 +148,7 @@ def avg(vals):
     return round(sum(v) / len(v), 1) if v else None
 
 
-def delta_pill(diff, unit, invert_good=False, label_prefix="模型昨日均值"):
+def delta_pill(diff, unit, invert_good=False, label_prefix="昨日"):
     if diff is None:
         return '<span class="pill pill-neutral">無昨日對比</span>'
     if abs(diff) < 0.05:
@@ -725,87 +725,81 @@ def build_district_page(cfg, moenv_all, now_dt):
 
 <div class="card live-card">
   <h1>{cfg['title']} 空品與天氣溫濕度趨勢</h1>
-  <p class="sub">
-    環境部「{cfg['moenv_station']}」測站資料時間：<b>{rt_time}</b> ｜ 頁面建置：{build_time_str}（每 3 小時自動更新）<br>
-    模型格點採環境部官方測站公開座標（{cfg['lat']}°N, {cfg['lon']}°E）
-  </p>
-  <div class="live-badge"><span class="live-dot"></span> 測站現況與模型昨日對比</div>
+  <p class="sub">資料時間：<b>{rt_time}</b> ｜ 頁面更新：{build_time_str}</p>
+  <div class="live-badge"><span class="live-dot"></span> 即時現況（對比昨日）</div>
   <div class="live-grid">
     <div class="live-item">
-      <div class="l">測站實測 台灣 AQI（{rt_status}）</div>
+      <div class="l">即時 AQI（{rt_status}）</div>
       <div class="v">{rt_aqi}</div>
       <div class="sub-v">PM10: {rt_pm10} ｜ 風速 {rt_wind} m/s</div>
     </div>
     <div class="live-item">
-      <div class="l">測站實測 PM2.5</div>
+      <div class="l">即時 PM2.5</div>
       <div class="v" style="color:var(--c-pm25)">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
       {delta_pill(pm25_diff_yday, " μg/m³", invert_good=True)}
     </div>
     <div class="live-item">
-      <div class="l">今日預報氣溫（CWA）</div>
+      <div class="l">今日氣溫</div>
       <div class="v" style="color:var(--c-temp)">{today_t if today_t is not None else '-'}°C</div>
       {delta_pill(t_diff_yday, "°C")}
     </div>
     <div class="live-item">
-      <div class="l">今日預報濕度（CWA）</div>
+      <div class="l">今日濕度</div>
       <div class="v" style="color:var(--c-rh)">{today_rh if today_rh is not None else '-'}%</div>
       {delta_pill(rh_diff_yday, "%")}
     </div>
   </div>
-  <div class="note-box">
-    ℹ️ <b>指標區分說明</b>：上方「測站實測」為環境部 {cfg['moenv_station']}測站觀測值（台灣 AQI 計算基準）；下方歷史趨勢、年均值及「較模型昨日均值」變化量則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者口徑不同，僅供趨勢參考。
-  </div>
 </div>
 
 <div class="card">
-  <h2>1. 近 30 天模型估算現況 ＋ 未來 72h 預估趨勢（{range_label}）</h2>
+  <h2>1. 近 30 天現況 ＋ 未來 72h 預估趨勢（{range_label}）</h2>
   <div class="legend">
-    <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} PM2.5（模型估算）</span>
-    <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 72h 預估（CAMS）</span>
-    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期模型估算</span>
+    <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} 現況</span>
+    <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 未來 72h 預估</span>
+    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
   {svg_recent_pm25}
 
   <div class="legend" style="margin-top:12px;">
-    <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫（模型估算）</span>
-    <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估（CWA）</span>
-    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期模型估算</span>
+    <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫現況</span>
+    <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估</span>
+    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
   {svg_recent_t}
 
   <div class="legend" style="margin-top:12px;">
-    <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度（模型估算）</span>
-    <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估（CWA）</span>
-    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期模型估算</span>
+    <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度現況</span>
+    <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估</span>
+    <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
   {svg_recent_rh}
 </div>
 
 <details class="hist-box">
   <summary>
-    <span>▼ 歷史資訊（{prev_yr} vs {cur_yr} 模型估算年度對照、累積降雨量與月度趨勢）</span>
+    <span>▼ 歷史資訊（{prev_yr} vs {cur_yr} 年度對照、累積降雨量與月度趨勢）</span>
     <span class="hist-hint">點擊展開／收合</span>
   </summary>
   <div class="hist-body">
     <div class="kpis">
-      <div class="kpi"><div class="v">{fmt(kpi['pm25_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['pm25_prev'])} ({diff_str(kpi['pm25_cur'], kpi['pm25_prev'])})</div><div class="l">年均 PM2.5 模型估算 (μg/m³)</div></div>
-      <div class="kpi"><div class="v">{fmt(kpi['aqi_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['aqi_prev'])} ({diff_str(kpi['aqi_cur'], kpi['aqi_prev'])})</div><div class="l">年均 US AQI（模型估算）</div></div>
-      <div class="kpi"><div class="v">{fmt(kpi['t_cur'],'°C')}</div><div class="d">{prev_yr}: {fmt(kpi['t_prev'],'°C')} ({diff_str(kpi['t_cur'], kpi['t_prev'], '°C')})</div><div class="l">年均氣溫（模型估算）</div></div>
-      <div class="kpi"><div class="v">{fmt(kpi['rh_cur'],'%')}</div><div class="d">{prev_yr}: {fmt(kpi['rh_prev'],'%')} ({diff_str(kpi['rh_cur'], kpi['rh_prev'], '%')})</div><div class="l">年均濕度（模型估算）</div></div>
-      <div class="kpi"><div class="v">{fmt(kpi['rain_cur'],'mm')}</div><div class="d">{prev_yr}: {fmt(kpi['rain_prev'],'mm')} ({diff_str(kpi['rain_cur'], kpi['rain_prev'], 'mm', 0)})</div><div class="l">累積降雨量 ({ytd_label} 模型)</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['pm25_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['pm25_prev'])} ({diff_str(kpi['pm25_cur'], kpi['pm25_prev'])})</div><div class="l">年均 PM2.5 (μg/m³)</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['aqi_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['aqi_prev'])} ({diff_str(kpi['aqi_cur'], kpi['aqi_prev'])})</div><div class="l">年均 US AQI</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['t_cur'],'°C')}</div><div class="d">{prev_yr}: {fmt(kpi['t_prev'],'°C')} ({diff_str(kpi['t_cur'], kpi['t_prev'], '°C')})</div><div class="l">年均氣溫</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['rh_cur'],'%')}</div><div class="d">{prev_yr}: {fmt(kpi['rh_prev'],'%')} ({diff_str(kpi['rh_cur'], kpi['rh_prev'], '%')})</div><div class="l">年均濕度</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['rain_cur'],'mm')}</div><div class="d">{prev_yr}: {fmt(kpi['rain_prev'],'mm')} ({diff_str(kpi['rain_cur'], kpi['rain_prev'], 'mm', 0)})</div><div class="l">累積降雨量 ({ytd_label})</div></div>
     </div>
 
-    <h2>2. {prev_yr} vs {cur_yr} 全年月度 PM2.5 歷史趨勢（CAMS 模型估算）</h2>
+    <h2>2. {prev_yr} vs {cur_yr} 全年月度 PM2.5 趨勢</h2>
     <div class="legend"><span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr}</span><span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr}</span></div>
     {svg_pm25_yr}
 
-    <h2 style="margin-top:16px;">3. {prev_yr} vs {cur_yr} 全年月度氣溫與相對濕度歷史趨勢（模型估算）</h2>
+    <h2 style="margin-top:16px;">3. {prev_yr} vs {cur_yr} 全年月度氣溫與濕度趨勢</h2>
     <div class="legend"><span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫</span><span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期</span></div>
     {svg_temp_yr}
     <div class="legend" style="margin-top:12px;"><span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度</span><span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期</span></div>
     {svg_rh_yr}
 
-    <h2 style="margin-top:16px;">4. {prev_yr} vs {cur_yr} 各月統計對照表（模型估算，截至 {yday.strftime('%m-%d')}）</h2>
+    <h2 style="margin-top:16px;">4. {prev_yr} vs {cur_yr} 各月統計對照表（截至 {yday.strftime('%m-%d')}）</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -834,12 +828,24 @@ def build_district_page(cfg, moenv_all, now_dt):
   </div>
 </details>
 
-<div class="license-footer">
-  <b>資料來源與授權聲明：</b><br>
-  • 氣象預報（<code>F-D0047-065</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
-  • 測站實測（<code>aqx_p_432</code>）：資料取自 <b>環境部（MOENV）環境資料開放平臺</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
-  • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。
-</div>
+<details class="hist-box">
+  <summary>
+    <span>▼ 技術說明與授權聲明（指標口徑、資料來源、測站座標）</span>
+    <span class="hist-hint">點擊展開／收合</span>
+  </summary>
+  <div class="hist-body">
+    <div class="note-box" style="margin-top:0;margin-bottom:12px;">
+      • <b>指標口徑區分</b>：上方「即時現況」中的 AQI 與 PM2.5 為環境部「{cfg['moenv_station']}」測站實測值（台灣 AQI 計算基準）；下方歷史趨勢、年均值及「較昨日」變化量則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
+      • <b>座標與更新頻率</b>：模型格點採用環境部官方「{cfg['moenv_station']}」測站公開座標（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。
+    </div>
+    <div class="license-footer">
+      <b>資料來源與授權聲明：</b><br>
+      • 氣象預報（<code>F-D0047-065</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
+      • 測站實測（<code>aqx_p_432</code>）：資料取自 <b>環境部（MOENV）環境資料開放平臺</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
+      • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。
+    </div>
+  </div>
+</details>
 
 <script>
 const MODES = ["auto", "light", "dark"];
