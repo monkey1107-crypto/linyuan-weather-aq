@@ -60,6 +60,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore RSS cache
+        uses: actions/cache@v4
+        with:
+          path: rss_cache.json
+          key: rss-cache-${{ github.run_id }}
+          restore-keys: |
+            rss-cache-
+
       - name: Generate dashboard HTML
         env:
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}

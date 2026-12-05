@@ -8,6 +8,8 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+import rss_pipeline
+
 TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(BASE_DIR, "dist")
@@ -405,7 +407,66 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
     return f'<div class="chart-scroll"><svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg></div>'
 
 
-def build_district_page(cfg, moenv_all, now_dt):
+def build_rss_html(rss_items, district_id):
+    ranked = rss_pipeline.sort_items_for_district(rss_items, district_id)
+    if not ranked:
+        return '<div class="card"><h2>📍 在地活動與民生快訊</h2><p class="sub">目前暫無快訊資料。</p></div>'
+
+    def badge_for(it):
+        tags = it.get("district_tags", [])
+        if "linyuan" in tags and "xiaogang" in tags:
+            b = '<span class="rtag rtag-core">林園・小港</span>'
+        elif district_id == "linyuan" and "linyuan" in tags:
+            b = '<span class="rtag rtag-core">林園</span>'
+        elif district_id == "xiaogang" and "xiaogang" in tags:
+            b = '<span class="rtag rtag-core">小港</span>'
+        elif "linyuan" in tags:
+            b = '<span class="rtag rtag-sub">林園</span>'
+        elif "xiaogang" in tags:
+            b = '<span class="rtag rtag-sub">小港</span>'
+        elif "nearby" in tags:
+            b = '<span class="rtag rtag-near">鄰近</span>'
+        else:
+            b = '<span class="rtag rtag-all">全高雄</span>'
+        if it.get("priority_tag"):
+            b += f'<span class="rtag rtag-alert">{htmlmod.escape(it["priority_tag"])}</span>'
+        return b
+
+    rows = []
+    # Cap at top 40 ranked items so the static page stays lightweight and fast
+    for idx, it in enumerate(ranked[:40]):
+        cat = it.get("category", "notice")
+        is_life = "1" if (cat == "notice" or it.get("priority_tag") == "民生提醒") else "0"
+        title_esc = htmlmod.escape(it.get("title", ""))
+        link_esc = htmlmod.escape(it.get("link", "#"))
+        media_esc = htmlmod.escape(it.get("media_name") or it.get("source_name") or "")
+        pub_s = (it.get("published_at") or "")[:16].replace("T", " ")
+        loc_s = f' · 📍{htmlmod.escape(it["location"])}' if it.get("location") else ""
+        cat_lbl = "活動" if cat == "event" else "民生"
+        rows.append(
+            f'<a class="rss-item" data-idx="{idx}" data-cat="{cat}" data-life="{is_life}" '
+            f'href="{link_esc}" target="_blank" rel="noopener noreferrer">'
+            f'<div class="rss-top">{badge_for(it)}<span class="rtag rtag-cat">{cat_lbl}</span>'
+            f'<span class="rss-meta">{media_esc} · {pub_s}{loc_s}</span></div>'
+            f'<div class="rss-title">{title_esc}</div>'
+            f'</a>'
+        )
+
+    return (
+        '<div class="card">'
+        '<h2>📍 在地活動與民生快訊</h2>'
+        '<div class="rss-tabs">'
+        '<button class="rtab active" onclick="filterRss(\'local\', this)">📍 在地優先</button>'
+        '<button class="rtab" onclick="filterRss(\'event\', this)">🎉 活動市集</button>'
+        '<button class="rtab" onclick="filterRss(\'notice\', this)">📢 市政與民生</button>'
+        '<button class="rtab" onclick="filterRss(\'all\', this)">全部</button>'
+        '</div>'
+        f'<div class="rss-list" id="rssList">{"".join(rows)}</div>'
+        '</div>'
+    )
+
+
+def build_district_page(cfg, moenv_all, rss_items, now_dt):
     today = now_dt.date()
     yday = today - timedelta(days=1)
     cur_yr = today.year
@@ -609,6 +670,7 @@ def build_district_page(cfg, moenv_all, now_dt):
 
     range_label = f"{recent_mds[0]} ～ {recent_mds[-1]}"
     ytd_label = f"01-01 ～ {yday.strftime('%m-%d')}"
+    rss_section_html = build_rss_html(rss_items, cfg["id"])
 
     html = f"""<!DOCTYPE html>
 <html lang="zh-TW">
@@ -941,6 +1003,45 @@ def build_district_page(cfg, moenv_all, now_dt):
   th {{ background: var(--th-bg); color: var(--th-text); }}
   tr:nth-child(even) {{ background: var(--row-alt); }}
   .chart-scroll {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+  .rss-tabs {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }}
+  .rtab {{
+    background: var(--kpi-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  .rtab.active {{
+    background: var(--live-border);
+    color: #fff;
+    border-color: var(--live-border);
+  }}
+  .rss-list {{ display: flex; flex-direction: column; gap: 8px; }}
+  .rss-item {{
+    display: block;
+    text-decoration: none;
+    color: var(--text);
+    background: var(--kpi-bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }}
+  .rss-item:hover {{ border-color: var(--live-border); }}
+  .rss-top {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }}
+  .rss-meta {{ font-size: 11.5px; color: var(--muted); margin-left: auto; }}
+  .rss-title {{ font-size: 13.5px; font-weight: 600; line-height: 1.45; }}
+  .rtag {{
+    font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  }}
+  .rtag-core {{ background: rgba(37, 99, 235, 0.16); color: var(--live-border); }}
+  .rtag-sub {{ background: rgba(16, 185, 129, 0.16); color: #16a34a; }}
+  .rtag-near {{ background: rgba(245, 158, 11, 0.16); color: #d97706; }}
+  .rtag-all {{ background: rgba(148, 163, 184, 0.2); color: var(--muted); }}
+  .rtag-alert {{ background: rgba(239, 68, 68, 0.18); color: #ef4444; }}
+  .rtag-cat {{ background: var(--card); border: 1px solid var(--border); color: var(--muted); font-weight: 500; }}
   @media (max-width: 720px) {{
     .chart-scroll svg {{ min-width: 600px; }}
     .chart-scroll svg text {{ font-size: 17px; }}
@@ -1024,6 +1125,8 @@ def build_district_page(cfg, moenv_all, now_dt):
   </div>
   {svg_recent_rh}
 </div>
+
+{rss_section_html}
 
 <details class="hist-box">
   <summary>
@@ -1115,6 +1218,25 @@ function cycleTheme() {{
 applyTheme(localStorage.getItem("themeMode") || "auto");
 document.querySelectorAll(".chart-scroll").forEach(el => {{ el.scrollLeft = el.scrollWidth; }});
 
+function filterRss(mode, btn) {{
+  document.querySelectorAll(".rtab").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  const items = Array.from(document.querySelectorAll("#rssList .rss-item"));
+  let shown = 0;
+  items.forEach(el => {{
+    const cat = el.getAttribute("data-cat");
+    const isLife = el.getAttribute("data-life") === "1";
+    let match = false;
+    if (mode === "local") match = shown < 10;
+    else if (mode === "event") match = (cat === "event") && shown < 12;
+    else if (mode === "notice") match = isLife && shown < 12;
+    else match = shown < 25;
+    if (match) {{ el.style.display = "block"; shown++; }}
+    else {{ el.style.display = "none"; }}
+  }});
+}}
+filterRss("local", document.querySelector(".rtab.active"));
+
 (function checkStale() {{
   const buildMs = {build_ts_ms};
   const ageHrs = (Date.now() - buildMs) / 3600000;
@@ -1148,9 +1270,15 @@ def main():
         moenv_ok = False
         print(f"WARN: MOENV fetch failed: {type(e).__name__}", file=sys.stderr)
 
+    rss_items, rss_errs = [], []
+    try:
+        rss_items, rss_errs = rss_pipeline.run_pipeline(now_dt.date())
+    except Exception as e:
+        print(f"WARN: RSS pipeline failed: {type(e).__name__}", file=sys.stderr)
+
     all_errors = []
     for cfg in DISTRICTS:
-        errs = build_district_page(cfg, moenv_all, now_dt)
+        errs = build_district_page(cfg, moenv_all, rss_items, now_dt)
         all_errors.extend(errs)
 
     # Only fail the workflow if all major sources failed on every district

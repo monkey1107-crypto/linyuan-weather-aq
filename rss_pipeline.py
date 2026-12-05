@@ -1,0 +1,448 @@
+"""RSS & OpenData local events/life notice pipeline for Linyuan & Xiaogang."""
+import email.utils
+import html as htmlmod
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+
+TZ = timezone(timedelta(hours=8))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CACHE_FILE = os.path.join(BASE_DIR, "rss_cache.json")
+FEED_TIMEOUT = 7
+
+# Reserved for future Facebook Page RSS feeds (e.g. generated via RSS.app)
+CUSTOM_FB_RSS = []
+
+RSS_FEEDS = [
+    {
+        "id": "gnews_local_events",
+        "name": "在地活動快訊",
+        "category": "event",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "url": (
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote("(林園 OR 小港) (活動 OR 市集 OR 導覽 OR 展覽 OR 節慶 OR 音樂) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案")
+            + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        ),
+    },
+    {
+        "id": "gnews_local_life",
+        "name": "在地民生警報",
+        "category": "notice",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "url": (
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote("(林園 OR 小港) (停水 OR 停電 OR 空品 OR 異味 OR 交通管制) -車禍 -酒駕 -詐騙 -房價 -政治")
+            + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        ),
+    },
+    {
+        "id": "khh_travel_events",
+        "name": "高雄旅遊網",
+        "category": "event",
+        "type": "khh_xml",
+        "is_gnews": False,
+        "is_official": True,
+        "url": "https://khh.travel/zh-tw/OpenData/EventNgisXML",
+    },
+    {
+        "id": "kcg_news",
+        "name": "高市府市政新聞",
+        "category": "notice",
+        "type": "rss",
+        "is_gnews": False,
+        "is_official": True,
+        "url": "https://www.kcg.gov.tw/OpenData.aspx?SN=D33B55D537402BAA",
+    },
+]
+
+LIFE_WHITELIST = [
+    "停水", "停電", "空品", "空氣品質", "異味", "惡臭", "毒氣",
+    "外洩", "交通管制", "改道", "停班停課", "防災", "疏散",
+]
+
+BLACKLIST = {
+    "crime_and_accidents": [
+        "車禍", "酒駕", "撞死", "身亡", "亡命", "墜樓", "輕生", "自殺",
+        "通緝", "詐騙", "詐團", "車手", "毒品", "吸毒", "販毒", "竊盜",
+        "偷竊", "搶劫", "鬥毆", "砍人", "槍擊", "暴力", "性侵", "猥褻",
+        "跟騷", "家暴", "起訴", "判刑", "收押", "羈押", "警匪", "逮捕",
+        "落網", "移送", "法辦", "兇嫌", "嫌犯", "命案", "棄屍",
+    ],
+    "real_estate_and_ads": [
+        "房價", "預售屋", "建案", "實價登錄", "重劃區", "每坪", "單坪",
+        "開價", "房市", "買房", "賣房", "租屋", "豪宅", "捷運宅", "代銷",
+        "房貸", "坪數", "交屋", "完銷", "賞屋", "物件", "房仲", "推案",
+        "台積電概念", "土地標售", "法拍屋",
+    ],
+    "politics_and_noise": [
+        "罷免", "藍綠", "政黨", "選戰", "民調", "互嗆", "砲轟", "開嗆",
+        "口水戰", "八卦", "外遇", "出軌", "離婚", "星座", "運勢",
+        "大樂透", "威力彩", "今彩539", "中獎", "彩券", "開獎",
+    ],
+}
+ALL_BLACKLIST = [w for words in BLACKLIST.values() for w in words]
+
+KW_LINYUAN = ["林園", "中芸", "汕尾", "海洋濕地公園", "林園濕地", "清水巖", "林園工業區", "林園夜市"]
+KW_XIAOGANG = ["小港", "大林蒲", "紅毛港", "鳳鼻頭", "小港社教館", "社教館", "臨海工業區", "高雄國際機場"]
+KW_NEARBY = ["大寮", "鳳山", "衛武營", "前鎮", "草衙", "SKM Park", "夢時代", "東港", "新園"]
+KW_LIFE_PRIORITY = ["停水", "停電", "空品", "異味", "交通管制"]
+
+TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政府"]
+AGGREGATOR_MEDIA = ["Yahoo", "LINE TODAY", "MSN", "PChome"]
+
+MEDIA_SUFFIX_RE = re.compile(r"\s*[-－—|｜]\s*([^-－—|｜]+)$")
+PREFIX_BRACKET_RE = re.compile(r"【.*?】|\[.*?\]|（.*?）")
+PREFIX_WORD_RE = re.compile(r"^(快訊|獨家|影|圖|更新)[／/：:\s]+")
+PUNCT_SPACE_RE = re.compile(r"[\s\W_]+", re.UNICODE)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def strip_html(text):
+    if not text:
+        return ""
+    cleaned = HTML_TAG_RE.sub(" ", htmlmod.unescape(text))
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def split_media_suffix(title):
+    t = (title or "").strip()
+    m = MEDIA_SUFFIX_RE.search(t)
+    if m:
+        clean = t[:m.start()].strip()
+        media = m.group(1).strip()
+        if clean:
+            return clean, media
+    return t, ""
+
+
+def normalize_title_for_dedup(clean_title):
+    s = PREFIX_BRACKET_RE.sub("", clean_title)
+    s = PREFIX_WORD_RE.sub("", s).strip()
+    s = PUNCT_SPACE_RE.sub("", s).lower()
+    return s
+
+
+def bigrams(s):
+    if len(s) < 2:
+        return {s} if s else set()
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def is_similar_title(norm_a, norm_b):
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    if (len(norm_a) >= 6 and norm_a in norm_b) or (len(norm_b) >= 6 and norm_b in norm_a):
+        return True
+    bg_a, bg_b = bigrams(norm_a), bigrams(norm_b)
+    union = bg_a | bg_b
+    if not union:
+        return False
+    return (len(bg_a & bg_b) / len(union)) >= 0.50
+
+
+def parse_dt(dt_str):
+    if not dt_str:
+        return None
+    s = dt_str.strip()
+    try:
+        dt = email.utils.parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=TZ)
+        return dt.astimezone(TZ)
+    except Exception:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            dt = datetime.strptime(s[:19], fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=TZ)
+            return dt.astimezone(TZ)
+        except Exception:
+            continue
+    return None
+
+
+def tag_proximity(item):
+    hay = f"{item.get('title', '')} {item.get('summary', '')} {item.get('location', '')}"
+    tags = []
+    if any(k in hay for k in KW_LINYUAN):
+        tags.append("linyuan")
+    if any(k in hay for k in KW_XIAOGANG):
+        tags.append("xiaogang")
+    if any(k in hay for k in KW_NEARBY):
+        tags.append("nearby")
+    item["district_tags"] = tags
+
+    if any(k in hay for k in KW_LIFE_PRIORITY):
+        item["priority_tag"] = "民生提醒"
+        item["life_boost"] = 15
+    else:
+        item["priority_tag"] = ""
+        item["life_boost"] = 0
+    return item
+
+
+def is_blacklisted(title, summary):
+    hay = f"{title} {summary}"
+    if any(w in hay for w in LIFE_WHITELIST):
+        return False
+    return any(b in hay for b in ALL_BLACKLIST)
+
+
+def source_rank_score(item):
+    score = 0
+    if item.get("is_official"):
+        score += 100
+    media = item.get("media_name", "") or item.get("source_name", "")
+    if any(m in media for m in TIER1_MEDIA):
+        score += 20
+    if any(m.lower() in media.lower() for m in AGGREGATOR_MEDIA):
+        score -= 20
+    return score
+
+
+def parse_rss_feed(feed_cfg, raw_bytes):
+    root = ET.fromstring(raw_bytes.decode("utf-8", errors="replace"))
+    items = []
+    # Support RSS 2.0 (<item>) and Atom (<entry>)
+    rss_items = root.findall(".//item")
+    if rss_items:
+        for el in rss_items:
+            raw_title = (el.findtext("title") or "").strip()
+            link = (el.findtext("link") or "").strip()
+            pub_raw = (el.findtext("pubDate") or el.findtext("{http://purl.org/dc/elements/1.1/}date") or "").strip()
+            desc = strip_html(el.findtext("description") or "")
+            src_el = el.find("source")
+            src_txt = (src_el.text or "").strip() if src_el is not None else ""
+            clean_title, media_suffix = split_media_suffix(raw_title)
+            media_name = media_suffix or src_txt or feed_cfg["name"]
+            dt = parse_dt(pub_raw)
+            items.append({
+                "feed_id": feed_cfg["id"],
+                "source_name": feed_cfg["name"],
+                "category": feed_cfg["category"],
+                "is_gnews": feed_cfg.get("is_gnews", False),
+                "is_official": feed_cfg.get("is_official", False),
+                "title": clean_title,
+                "raw_title": raw_title,
+                "media_name": media_name,
+                "summary": desc[:220],
+                "location": "",
+                "link": link,
+                "published_at": dt.isoformat() if dt else "",
+                "pub_ts": dt.timestamp() if dt else 0.0,
+            })
+    else:
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        for el in root.findall(".//a:entry", ns):
+            raw_title = (el.findtext("a:title", "", ns) or "").strip()
+            link_el = el.find("a:link", ns)
+            link = link_el.attrib.get("href", "") if link_el is not None else ""
+            pub_raw = el.findtext("a:updated", "", ns) or el.findtext("a:published", "", ns)
+            desc = strip_html(el.findtext("a:summary", "", ns) or el.findtext("a:content", "", ns) or "")
+            clean_title, media_suffix = split_media_suffix(raw_title)
+            dt = parse_dt(pub_raw)
+            items.append({
+                "feed_id": feed_cfg["id"],
+                "source_name": feed_cfg["name"],
+                "category": feed_cfg["category"],
+                "is_gnews": feed_cfg.get("is_gnews", False),
+                "is_official": feed_cfg.get("is_official", False),
+                "title": clean_title,
+                "raw_title": raw_title,
+                "media_name": media_suffix or feed_cfg["name"],
+                "summary": desc[:220],
+                "location": "",
+                "link": link,
+                "published_at": dt.isoformat() if dt else "",
+                "pub_ts": dt.timestamp() if dt else 0.0,
+            })
+    return items
+
+
+def parse_khh_xml(feed_cfg, raw_bytes, today_date):
+    root = ET.fromstring(raw_bytes.decode("utf-8", errors="replace"))
+    items = []
+    for info in root.findall(".//Info"):
+        a = info.attrib
+        end_dt = parse_dt(a.get("End", ""))
+        if end_dt is None or end_dt.date() < today_date:
+            continue
+        start_dt = parse_dt(a.get("Start", ""))
+        chg_dt = parse_dt(a.get("Changetime", ""))
+        ref_dt = start_dt or chg_dt or end_dt
+        name = (a.get("Name") or "").strip()
+        loc = (a.get("Location") or "").strip()
+        if loc.lower() == "to see the official site":
+            loc = ""
+        addr = (a.get("Add") or "").strip()
+        location_full = " ".join(x for x in [addr, loc] if x).strip()
+        desc = strip_html(a.get("Description") or "")
+        if desc == "無":
+            desc = ""
+        link = (a.get("Website") or "").strip() or "https://khh.travel/zh-tw/event/calendarevent"
+        items.append({
+            "feed_id": feed_cfg["id"],
+            "source_name": feed_cfg["name"],
+            "category": feed_cfg["category"],
+            "is_gnews": False,
+            "is_official": True,
+            "title": name,
+            "raw_title": name,
+            "media_name": "高雄旅遊網",
+            "summary": desc[:220],
+            "location": location_full,
+            "link": link,
+            "published_at": ref_dt.isoformat() if ref_dt else "",
+            "pub_ts": ref_dt.timestamp() if ref_dt else 0.0,
+        })
+    return items
+
+
+def deduplicate_items(items):
+    """Deduplicate items within 48h using normalized Bigram Jaccard >= 0.50."""
+    # Sort best-priority first so group representative is chosen naturally, or compare all pairs
+    groups = []
+    for item in items:
+        item["_norm"] = normalize_title_for_dedup(item["title"])
+        item["_rank"] = source_rank_score(item)
+
+    # Sort descending by (_rank, pub_ts, len(title)) so highest-priority becomes representative
+    ordered = sorted(items, key=lambda x: (x["_rank"], x.get("pub_ts", 0.0), len(x.get("title", ""))), reverse=True)
+    kept = []
+    removed_gnews = 0
+    for cand in ordered:
+        is_dup = False
+        for rep in kept:
+            if abs(cand.get("pub_ts", 0.0) - rep.get("pub_ts", 0.0)) <= 48 * 3600:
+                if is_similar_title(cand["_norm"], rep["_norm"]):
+                    is_dup = True
+                    break
+        if is_dup:
+            if cand.get("is_gnews"):
+                removed_gnews += 1
+        else:
+            kept.append(cand)
+
+    for item in kept:
+        item.pop("_norm", None)
+        item.pop("_rank", None)
+    return kept, removed_gnews
+
+
+def load_cache():
+    if not os.path.exists(CACHE_FILE):
+        return {}
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_cache(cache):
+    try:
+        with open(CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"WARN: failed to save rss cache: {e}", file=sys.stderr)
+
+
+def run_pipeline(today_date=None):
+    if today_date is None:
+        today_date = datetime.now(TZ).date()
+
+    feeds = list(RSS_FEEDS)
+    for idx, fb_url in enumerate(CUSTOM_FB_RSS):
+        if fb_url:
+            feeds.append({
+                "id": f"custom_fb_{idx+1}",
+                "name": "粉專快訊",
+                "category": "event",
+                "type": "rss",
+                "is_gnews": False,
+                "is_official": False,
+                "url": fb_url,
+            })
+
+    cache = load_cache()
+    all_raw = []
+    gnews_raw_count = 0
+    gnews_blacklisted = 0
+    feed_errors = []
+
+    for cfg in feeds:
+        fid = cfg["id"]
+        try:
+            req = urllib.request.Request(cfg["url"], headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=FEED_TIMEOUT) as resp:
+                raw_bytes = resp.read()
+            if cfg["type"] == "khh_xml":
+                parsed = parse_khh_xml(cfg, raw_bytes, today_date)
+            else:
+                parsed = parse_rss_feed(cfg, raw_bytes)
+            cache[fid] = parsed
+        except Exception as e:
+            feed_errors.append(f"{cfg['name']}({type(e).__name__})")
+            parsed = cache.get(fid, [])
+            print(f"WARN: feed {fid} failed ({type(e).__name__}), using {len(parsed)} cached items", file=sys.stderr)
+
+        for it in parsed:
+            if it.get("is_gnews"):
+                gnews_raw_count += 1
+                if is_blacklisted(it.get("title", ""), it.get("summary", "")):
+                    gnews_blacklisted += 1
+                    continue
+            tag_proximity(it)
+            all_raw.append(it)
+
+    save_cache(cache)
+
+    deduped, removed_gnews = deduplicate_items(all_raw)
+    gnews_kept = sum(1 for x in deduped if x.get("is_gnews"))
+    print(
+        f"RSS Stats: Google News 原始 {gnews_raw_count} 筆 → 黑名單過濾 {gnews_blacklisted} 筆 "
+        f"→ 去重移除 {removed_gnews} 筆 → 最終保留 {gnews_kept} 筆（總計含官方來源共 {len(deduped)} 筆）"
+    )
+    return deduped, feed_errors
+
+
+def sort_items_for_district(items, district_id):
+    """Sort items with proximity weights for 'linyuan' or 'xiaogang', backfilling >= 5 items."""
+    def base_weight(it):
+        tags = it.get("district_tags", [])
+        if district_id == "linyuan":
+            if "linyuan" in tags:
+                w = 100
+            elif "xiaogang" in tags:
+                w = 70
+            elif "nearby" in tags:
+                w = 40
+            else:
+                w = 0
+        else:
+            if "xiaogang" in tags:
+                w = 100
+            elif "linyuan" in tags:
+                w = 70
+            elif "nearby" in tags:
+                w = 40
+            else:
+                w = 0
+        return w + it.get("life_boost", 0)
+
+    ranked = sorted(items, key=lambda it: (base_weight(it), it.get("pub_ts", 0.0)), reverse=True)
+    # Ensure core local >= 5 or backfill with nearby/all-Kaohsiung (ranked already includes nearby & all-Kaohsiung after core!)
+    return ranked
