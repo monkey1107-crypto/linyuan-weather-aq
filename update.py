@@ -85,6 +85,13 @@ def fetch_cwa_72h(town_name):
         d = item["DataTime"][:10]
         daily[d]["rh"].append(float(item["ElementValue"][0]["RelativeHumidity"]))
     out = []
+    today_wx = ""
+    for item in elems.get("天氣現象", []):
+        if item.get("StartTime", "").startswith(datetime.now(TZ).date().isoformat()):
+            today_wx = item["ElementValue"][0].get("Weather", "")
+            break
+    if not today_wx and elems.get("天氣現象"):
+        today_wx = elems["天氣現象"][0]["ElementValue"][0].get("Weather", "")
     for d in sorted(daily.keys()):
         ts, rhs, hrs = daily[d]["t"], daily[d]["rh"], daily[d]["hours"]
         # The forecast starts at the current hour, so today (and the last day) only cover part of
@@ -99,7 +106,7 @@ def fetch_cwa_72h(town_name):
             "t_max": round(max(ts), 1) if ts else None,
             "rh_avg": round(sum(rhs) / len(rhs), 1) if rhs else None,
         })
-    return out
+    return out, (today_wx or "多雲")
 
 
 def fetch_weather_daily(lat, lon, start_date, end_date):
@@ -192,6 +199,90 @@ def delta_pill(diff, unit, invert_good=False, label_prefix="昨日"):
     return f'<span class="pill {cls}">{arrow} {diff:+.1f}{unit}（較{label_prefix}）</span>'
 
 
+def weather_svg(wx_text):
+    """High-resolution inline SVG icon for weather condition."""
+    wx = wx_text or "多雲"
+    if "雷" in wx:
+        return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#94a3b8"/><stop offset="100%" stop-color="#475569"/></linearGradient></defs>
+  <path d="M18 42h28a10 10 0 0 0 2-19.8A14 14 0 0 0 21 18a11 11 0 0 0-3 24z" fill="url(#cg)"/>
+  <polygon points="33,38 26,50 32,50 29,60 40,46 34,46" fill="#facc15"/>
+</svg>'''
+    if "雨" in wx:
+        return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="cg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#cbd5e1"/><stop offset="100%" stop-color="#64748b"/></linearGradient></defs>
+  <path d="M18 38h28a10 10 0 0 0 2-19.8A14 14 0 0 0 21 14a11 11 0 0 0-3 24z" fill="url(#cg2)"/>
+  <path d="M23 43l-3 9M33 43l-3 9M43 43l-3 9" stroke="#3b82f6" stroke-width="3" stroke-linecap="round"/>
+</svg>'''
+    if "晴" in wx and ("雲" in wx or "陰" in wx):
+        return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="sg" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#fde047"/><stop offset="100%" stop-color="#f97316"/></radialGradient>
+    <linearGradient id="cg3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#cbd5e1"/></linearGradient>
+  </defs>
+  <circle cx="24" cy="24" r="11" fill="url(#sg)"/>
+  <g stroke="#f59e0b" stroke-width="2.4" stroke-linecap="round">
+    <line x1="24" y1="6" x2="24" y2="10"/><line x1="11" y1="11" x2="14" y2="14"/>
+    <line x1="6" y1="24" x2="10" y2="24"/><line x1="37" y1="11" x2="34" y2="14"/>
+  </g>
+  <path d="M22 48h26a9 9 0 0 0 1.8-17.8A12.5 12.5 0 0 0 25 27a9.5 9.5 0 0 0-3 21z" fill="url(#cg3)" stroke="#94a3b8" stroke-width="1"/>
+</svg>'''
+    if "晴" in wx:
+        return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs><radialGradient id="sun" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#fef08a"/><stop offset="65%" stop-color="#facc15"/><stop offset="100%" stop-color="#ea580c"/></radialGradient></defs>
+  <circle cx="32" cy="32" r="15" fill="url(#sun)"/>
+  <g stroke="#f59e0b" stroke-width="3" stroke-linecap="round">
+    <line x1="32" y1="6" x2="32" y2="12"/><line x1="32" y1="52" x2="32" y2="58"/>
+    <line x1="6" y1="32" x2="12" y2="32"/><line x1="52" y1="32" x2="58" y2="32"/>
+    <line x1="13.6" y1="13.6" x2="17.8" y2="17.8"/><line x1="46.2" y1="46.2" x2="50.4" y2="50.4"/>
+    <line x1="50.4" y1="13.6" x2="46.2" y2="17.8"/><line x1="17.8" y1="46.2" x2="13.6" y2="50.4"/>
+  </g>
+</svg>'''
+    return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="cloud" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f1f5f9"/><stop offset="100%" stop-color="#94a3b8"/></linearGradient></defs>
+  <path d="M16 46h32a11 11 0 0 0 2.2-21.8A15 15 0 0 0 20 20a12 12 0 0 0-4 26z" fill="url(#cloud)" stroke="#94a3b8" stroke-width="1.2"/>
+</svg>'''
+
+
+def droplet_svg():
+    """High-resolution inline SVG large water droplet."""
+    return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="dropG" x1="20%" y1="10%" x2="80%" y2="95%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="55%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 7C32 7 13 28.5 13 40.5A19 19 0 0 0 51 40.5C51 28.5 32 7 32 7Z" fill="url(#dropG)"/>
+  <path d="M23 36c0 5.5 3.2 10 7.5 11.5" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="3" stroke-linecap="round"/>
+</svg>'''
+
+
+def humidity_zone_bar(rh):
+    if rh is None:
+        return ""
+    if rh < 50:
+        zone, zcls = "乾燥", "zone-dry"
+    elif rh <= 70:
+        zone, zcls = "舒適", "zone-comfy"
+    else:
+        zone, zcls = "潮濕", "zone-humid"
+    pct = max(0, min(100, rh))
+    return (
+        f'<div class="rh-zone-badge {zcls}">{zone}（{rh:.0f}%）</div>'
+        f'<div class="rh-bar-wrap">'
+        f'<div class="rh-bar">'
+        f'<span class="seg-dry" title="乾燥 &lt;50%"></span>'
+        f'<span class="seg-comfy" title="舒適 50–70%"></span>'
+        f'<span class="seg-humid" title="潮濕 &gt;70%"></span>'
+        f'<i class="rh-marker" style="left:{pct:.0f}%"></i>'
+        f'</div>'
+        f'<div class="rh-labels"><span>乾燥</span><span>舒適</span><span>潮濕</span></div>'
+        f'</div>'
+    )
+
+
 def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563eb", fc_cur=None, fc_start_idx=None):
     W, H = 920, 270
     PL, PR, PT, PB = 24, 60, 34, 50
@@ -279,9 +370,9 @@ def build_district_page(cfg, moenv_all, now_dt):
         errors.append(f"環境部「{cfg['moenv_station']}」測站資料暫缺")
 
     try:
-        cwa_72h = fetch_cwa_72h(cfg["cwa_town"])
+        cwa_72h, today_wx = fetch_cwa_72h(cfg["cwa_town"])
     except Exception as e:
-        cwa_72h = []
+        cwa_72h, today_wx = [], "多雲"
         errors.append(f"中央氣象署（CWA）72h 預報抓取失敗：{type(e).__name__}")
 
     try:
@@ -431,6 +522,10 @@ def build_district_page(cfg, moenv_all, now_dt):
     yday_rh = om_fc.get(yday_s, {}).get("rh_mean")
     t_diff_yday = round(today_t - yday_t, 1) if (today_t is not None and yday_t is not None) else None
     rh_diff_yday = round(today_rh - yday_rh, 1) if (today_rh is not None and yday_rh is not None) else None
+    wx_icon_html = weather_svg(today_wx)
+    drop_icon_html = droplet_svg()
+    rh_zone_html = humidity_zone_bar(today_rh)
+    today_wx_esc = htmlmod.escape(today_wx)
 
     m_rows = ""
     fmt = lambda v, s="": f"{v}{s}" if v is not None else "-"
@@ -633,6 +728,60 @@ def build_district_page(cfg, moenv_all, now_dt):
   .live-item .v {{ font-size: 22px; font-weight: 800; }}
   .live-item .l {{ font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }}
   .live-item .sub-v {{ font-size: 12px; color: var(--muted); margin-top: 4px; }}
+  .hi-icon {{ width: 52px; height: 52px; margin: 2px auto 4px; display: block; }}
+  .aqi-grad {{
+    background: linear-gradient(90deg, #16a34a 0%, #eab308 35%, #ef4444 70%, #9333ea 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    font-weight: 900;
+  }}
+  .aqi-scale {{
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #22c55e 0%, #eab308 35%, #ef4444 70%, #9333ea 100%);
+    margin: 6px auto 2px;
+    max-width: 140px;
+  }}
+  .rh-zone-badge {{
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-top: 4px;
+  }}
+  .zone-dry {{ background: rgba(245, 158, 11, 0.18); color: #d97706; }}
+  .zone-comfy {{ background: rgba(34, 197, 94, 0.18); color: #16a34a; }}
+  .zone-humid {{ background: rgba(59, 130, 246, 0.18); color: #2563eb; }}
+  .rh-bar-wrap {{ max-width: 150px; margin: 6px auto 0; }}
+  .rh-bar {{
+    position: relative;
+    display: flex;
+    height: 7px;
+    border-radius: 999px;
+    overflow: visible;
+    background: var(--border);
+  }}
+  .seg-dry {{ width: 50%; background: #f59e0b; border-radius: 999px 0 0 999px; opacity: 0.75; }}
+  .seg-comfy {{ width: 20%; background: #22c55e; opacity: 0.85; }}
+  .seg-humid {{ width: 30%; background: #3b82f6; border-radius: 0 999px 999px 0; opacity: 0.85; }}
+  .rh-marker {{
+    position: absolute;
+    top: -3px;
+    width: 4px;
+    height: 13px;
+    background: var(--text);
+    border-radius: 2px;
+    transform: translateX(-50%);
+  }}
+  .rh-labels {{
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 3px;
+  }}
   .pill {{
     display: inline-block;
     font-size: 11px;
@@ -774,22 +923,27 @@ def build_district_page(cfg, moenv_all, now_dt):
   <div class="live-grid">
     <div class="live-item">
       <div class="l">即時 AQI（{rt_status}）</div>
-      <div class="v">{rt_aqi}</div>
+      <div class="v aqi-grad" style="font-size:28px;">{rt_aqi}</div>
+      <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"></div>
       <div class="sub-v">PM10: {rt_pm10} ｜ 風速 {rt_wind} m/s</div>
     </div>
     <div class="live-item">
       <div class="l">即時 PM2.5</div>
-      <div class="v" style="color:var(--c-pm25)">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
+      <div class="v aqi-grad">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
+      <div class="aqi-scale"></div>
       <div class="sub-v">移動平均 {rt_pm25_avg} μg/m³</div>
     </div>
     <div class="live-item">
-      <div class="l">今日均溫（預報）</div>
+      <div class="l">今日天氣與均溫（{today_wx_esc}）</div>
+      {wx_icon_html}
       <div class="v" style="color:var(--c-temp)">{today_t if today_t is not None else '-'}°C</div>
       {delta_pill(t_diff_yday, "°C")}
     </div>
     <div class="live-item">
-      <div class="l">今日均濕（預報）</div>
+      <div class="l">今日均濕</div>
+      {drop_icon_html}
       <div class="v" style="color:var(--c-rh)">{today_rh if today_rh is not None else '-'}%</div>
+      {rh_zone_html}
       {delta_pill(rh_diff_yday, "%")}
     </div>
   </div>
