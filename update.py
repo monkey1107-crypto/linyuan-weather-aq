@@ -244,6 +244,40 @@ def weather_svg(wx_text):
 </svg>'''
 
 
+def aqi_color_style(val, kind="aqi"):
+    """Return (css_color, level_label, bar_pct) based on Taiwan AQI or PM2.5 thresholds."""
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return "var(--text)", "", 0
+    if kind == "aqi":
+        if v <= 50:
+            c, lbl = "#16a34a", "良好"
+        elif v <= 100:
+            c, lbl = "#ca8a04", "普通"
+        elif v <= 150:
+            c, lbl = "#ea580c", "敏感族群不健康"
+        elif v <= 200:
+            c, lbl = "#dc2626", "對所有族群不健康"
+        else:
+            c, lbl = "#9333ea", "非常不健康"
+        pct = max(0, min(100, (v / 250.0) * 100))
+        return c, lbl, pct
+    else:  # pm25 (ug/m3)
+        if v <= 15.4:
+            c, lbl = "#16a34a", "良好"
+        elif v <= 35.4:
+            c, lbl = "#ca8a04", "普通"
+        elif v <= 54.4:
+            c, lbl = "#ea580c", "敏感族群不健康"
+        elif v <= 150.4:
+            c, lbl = "#dc2626", "對所有族群不健康"
+        else:
+            c, lbl = "#9333ea", "非常不健康"
+        pct = max(0, min(100, (v / 100.0) * 100))
+        return c, lbl, pct
+
+
 def droplet_svg():
     """High-resolution inline SVG large water droplet."""
     return '''<svg class="hi-icon" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
@@ -522,6 +556,8 @@ def build_district_page(cfg, moenv_all, now_dt):
     yday_rh = om_fc.get(yday_s, {}).get("rh_mean")
     t_diff_yday = round(today_t - yday_t, 1) if (today_t is not None and yday_t is not None) else None
     rh_diff_yday = round(today_rh - yday_rh, 1) if (today_rh is not None and yday_rh is not None) else None
+    aqi_color, _, aqi_pct = aqi_color_style(rt_aqi, "aqi")
+    pm25_color, _, pm25_pct = aqi_color_style(rt_pm25, "pm25")
     wx_icon_html = weather_svg(today_wx)
     drop_icon_html = droplet_svg()
     rh_zone_html = humidity_zone_bar(today_rh)
@@ -729,19 +765,13 @@ def build_district_page(cfg, moenv_all, now_dt):
   .live-item .l {{ font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }}
   .live-item .sub-v {{ font-size: 12px; color: var(--muted); margin-top: 4px; }}
   .hi-icon {{ width: 52px; height: 52px; margin: 2px auto 4px; display: block; }}
-  .aqi-grad {{
-    background: linear-gradient(90deg, #16a34a 0%, #eab308 35%, #ef4444 70%, #9333ea 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    font-weight: 900;
-  }}
   .aqi-scale {{
-    height: 6px;
+    position: relative;
+    height: 7px;
     border-radius: 999px;
     background: linear-gradient(90deg, #22c55e 0%, #eab308 35%, #ef4444 70%, #9333ea 100%);
-    margin: 6px auto 2px;
-    max-width: 140px;
+    margin: 6px auto 4px;
+    max-width: 150px;
   }}
   .rh-zone-badge {{
     display: inline-block;
@@ -923,14 +953,14 @@ def build_district_page(cfg, moenv_all, now_dt):
   <div class="live-grid">
     <div class="live-item">
       <div class="l">即時 AQI（{rt_status}）</div>
-      <div class="v aqi-grad" style="font-size:28px;">{rt_aqi}</div>
-      <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"></div>
+      <div class="v" style="color:{aqi_color};font-size:28px;">{rt_aqi}</div>
+      <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"><i class="rh-marker" style="left:{aqi_pct:.0f}%"></i></div>
       <div class="sub-v">PM10: {rt_pm10} ｜ 風速 {rt_wind} m/s</div>
     </div>
     <div class="live-item">
       <div class="l">即時 PM2.5</div>
-      <div class="v aqi-grad">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
-      <div class="aqi-scale"></div>
+      <div class="v" style="color:{pm25_color}">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
+      <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"><i class="rh-marker" style="left:{pm25_pct:.0f}%"></i></div>
       <div class="sub-v">移動平均 {rt_pm25_avg} μg/m³</div>
     </div>
     <div class="live-item">
