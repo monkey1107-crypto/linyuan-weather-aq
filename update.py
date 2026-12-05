@@ -1,4 +1,5 @@
 """Generate Linyuan & Xiaogang Air Quality + Weather (Temp/Humidity) HTML Dashboards for GitHub Pages."""
+import html as htmlmod
 import json
 import os
 import sys
@@ -75,16 +76,22 @@ def fetch_cwa_72h(town_name):
         raise RuntimeError(f"CWA 查無 {town_name} 資料")
     loc = locs[0]
     elems = {we["ElementName"]: we["Time"] for we in loc["WeatherElement"]}
-    daily = defaultdict(lambda: {"t": [], "rh": []})
+    daily = defaultdict(lambda: {"t": [], "rh": [], "hours": set()})
     for item in elems.get("溫度", []):
         d = item["DataTime"][:10]
         daily[d]["t"].append(float(item["ElementValue"][0]["Temperature"]))
+        daily[d]["hours"].add(int(item["DataTime"][11:13]))
     for item in elems.get("相對濕度", []):
         d = item["DataTime"][:10]
         daily[d]["rh"].append(float(item["ElementValue"][0]["RelativeHumidity"]))
     out = []
     for d in sorted(daily.keys()):
-        ts, rhs = daily[d]["t"], daily[d]["rh"]
+        ts, rhs, hrs = daily[d]["t"], daily[d]["rh"], daily[d]["hours"]
+        # The forecast starts at the current hour, so today (and the last day) only cover part of
+        # the day. A partial-day mean is biased (e.g. afternoon-only is several degrees too warm),
+        # so only days covering roughly 00:00-23:00 are used.
+        if not hrs or min(hrs) > 1 or max(hrs) < 21:
+            continue
         out.append({
             "date": d,
             "t_avg": round(sum(ts) / len(ts), 1) if ts else None,
@@ -112,6 +119,29 @@ def fetch_weather_daily(lat, lon, start_date, end_date):
             "t_min": d["temperature_2m_min"][i],
             "rh_mean": d["relative_humidity_2m_mean"][i],
             "rain": d["precipitation_sum"][i] or 0.0,
+        }
+    return out
+
+
+def fetch_forecast_daily(lat, lon):
+    """Open-Meteo forecast daily means (past 7 days + next 4 days), full 24h per day.
+
+    Used for "today vs yesterday" so both sides come from the same source and cover a whole day,
+    and to fill the few most recent days the archive API has not published yet.
+    """
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={lat}&longitude={lon}"
+        f"&daily=temperature_2m_mean,relative_humidity_2m_mean"
+        f"&past_days=7&forecast_days=4"
+        f"&timezone=Asia%2FTaipei"
+    )
+    d = fetch_json(url)["daily"]
+    out = {}
+    for i, dt in enumerate(d["time"]):
+        out[dt] = {
+            "t_mean": d["temperature_2m_mean"][i],
+            "rh_mean": d["relative_humidity_2m_mean"][i],
         }
     return out
 
@@ -164,7 +194,7 @@ def delta_pill(diff, unit, invert_good=False, label_prefix="昨日"):
 
 def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563eb", fc_cur=None, fc_start_idx=None):
     W, H = 920, 270
-    PL, PR, PT, PB = 52, 20, 26, 40
+    PL, PR, PT, PB = 24, 60, 34, 50
     PW, PH = W - PL - PR, H - PT - PB
     n = len(labels)
 
@@ -186,20 +216,21 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
         )
         parts.append(
             f'<text x="{fx + fw/2:.1f}" y="{PT + 14}" text-anchor="middle" '
-            f'font-size="11" font-weight="600" fill="{color_main}">72h 預估趨勢</text>'
+            f'font-size="11" font-weight="600" fill="{color_main}">預估</text>'
         )
 
     for k in range(5):
         v = y_min + (y_max - y_min) * k / 4
         y = yp(v)
         parts.append(f'<line x1="{PL}" y1="{y:.1f}" x2="{W-PR}" y2="{y:.1f}" stroke="var(--grid)" stroke-width="1"/>')
-        parts.append(f'<text x="{PL-6}" y="{y+4:.1f}" text-anchor="end" font-size="11" fill="var(--muted)">{v:.0f}{unit}</text>')
+        parts.append(f'<text x="{W-PR+8}" y="{y+5:.1f}" text-anchor="start" font-size="11" fill="var(--muted)">{v:.0f}</text>')
+    parts.append(f'<text x="{W-PR+8}" y="{PT-12}" text-anchor="start" font-size="11" fill="var(--muted)">{unit.strip()}</text>')
 
     step_x = 1 if n <= 14 else max(1, n // 9)
     for i, lbl in enumerate(labels):
         if i % step_x == 0 or i == n - 1:
             x = xp(i)
-            parts.append(f'<text x="{x:.1f}" y="{H-PB+18}" text-anchor="middle" font-size="10.5" fill="var(--muted)">{lbl}</text>')
+            parts.append(f'<text x="{x:.1f}" y="{H-PB+26}" text-anchor="middle" font-size="10.5" fill="var(--muted)">{lbl}</text>')
 
     def draw_line(vals, color, dash="", width=2.6, hollow=False):
         seg = []
@@ -227,7 +258,7 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
     if fc_cur is not None:
         draw_line(fc_cur, color_main, 'stroke-dasharray="7,4"', 2.8, hollow=True)
 
-    return f'<svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg>'
+    return f'<div class="chart-scroll"><svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg></div>'
 
 
 def build_district_page(cfg, moenv_all, now_dt):
@@ -258,6 +289,12 @@ def build_district_page(cfg, moenv_all, now_dt):
     except Exception as e:
         wx_all = {}
         errors.append(f"Open-Meteo 歷史天氣抓取失敗：{type(e).__name__}")
+
+    try:
+        om_fc = fetch_forecast_daily(cfg["lat"], cfg["lon"])
+    except Exception as e:
+        om_fc = {}
+        errors.append(f"Open-Meteo 近期預報抓取失敗：{type(e).__name__}")
 
     try:
         aq_all = fetch_aq_daily(cfg["lat"], cfg["lon"], f"{prev_yr}-01-01", fc_end_s)
@@ -339,10 +376,15 @@ def build_district_page(cfg, moenv_all, now_dt):
         pm_v = aq_all.get(k_cur, {}).get("pm25")
         rh_v = wx_all.get(k_cur, {}).get("rh_mean")
         t_v = wx_all.get(k_cur, {}).get("t_mean")
-        if rh_v is None and k_cur in cwa_map:
-            rh_v = cwa_map[k_cur]["rh_avg"]
-        if t_v is None and k_cur in cwa_map:
-            t_v = cwa_map[k_cur]["t_avg"]
+        # Archive lags a few days: fill recent days and today from the Open-Meteo forecast
+        # (full-day means); future days prefer CWA full-day forecasts.
+        if k_cur > today_s and k_cur in cwa_map:
+            rh_v = rh_v if rh_v is not None else cwa_map[k_cur]["rh_avg"]
+            t_v = t_v if t_v is not None else cwa_map[k_cur]["t_avg"]
+        if rh_v is None:
+            rh_v = om_fc.get(k_cur, {}).get("rh_mean")
+        if t_v is None:
+            t_v = om_fc.get(k_cur, {}).get("t_mean")
 
         if i <= fc_start_idx:
             r_pm25_obs.append(pm_v)
@@ -370,24 +412,23 @@ def build_district_page(cfg, moenv_all, now_dt):
     svg_temp_yr = svg_chart(m_labels, m_cur_t, m_prev_t, 15, 35, "°C", "var(--c-temp)")
     svg_rh_yr = svg_chart(m_labels, m_cur_rh, m_prev_rh, 60, 90, "%", "var(--c-rh)")
 
-    rt_aqi = moenv_rt.get("aqi", "-") if moenv_rt else "-"
-    rt_status = moenv_rt.get("status", "無資料") if moenv_rt else "無資料"
-    rt_pm25 = moenv_rt.get("pm2.5", "-") if moenv_rt else "-"
-    rt_pm10 = moenv_rt.get("pm10", "-") if moenv_rt else "-"
-    rt_time = moenv_rt.get("publishtime", "暫缺") if moenv_rt else "暫缺"
-    rt_wind = moenv_rt.get("wind_speed", "-") if moenv_rt else "-"
+    def rt(field, default="-"):
+        val = moenv_rt.get(field) if moenv_rt else None
+        return htmlmod.escape(str(val)) if val not in (None, "") else default
 
-    today_cwa = cwa_map.get(today_s, {})
-    today_t = today_cwa.get("t_avg")
-    today_rh = today_cwa.get("rh_avg")
-    yday_t = wx_all.get(yday_s, {}).get("t_mean")
-    yday_rh = wx_all.get(yday_s, {}).get("rh_mean")
-    yday_pm25 = aq_all.get(yday_s, {}).get("pm25")
+    rt_aqi = rt("aqi")
+    rt_status = rt("status", "無資料")
+    rt_pm25 = rt("pm2.5")
+    rt_pm25_avg = rt("pm2.5_avg")
+    rt_pm10 = rt("pm10")
+    rt_time = rt("publishtime", "暫缺")
+    rt_wind = rt("wind_speed")
 
-    try:
-        pm25_diff_yday = round(float(rt_pm25) - float(yday_pm25), 1)
-    except Exception:
-        pm25_diff_yday = None
+    # Today vs yesterday: same source (Open-Meteo forecast), full-day means on both sides.
+    today_t = om_fc.get(today_s, {}).get("t_mean")
+    today_rh = om_fc.get(today_s, {}).get("rh_mean")
+    yday_t = om_fc.get(yday_s, {}).get("t_mean")
+    yday_rh = om_fc.get(yday_s, {}).get("rh_mean")
     t_diff_yday = round(today_t - yday_t, 1) if (today_t is not None and yday_t is not None) else None
     rh_diff_yday = round(today_rh - yday_rh, 1) if (today_rh is not None and yday_rh is not None) else None
 
@@ -699,7 +740,10 @@ def build_district_page(cfg, moenv_all, now_dt):
   th, td {{ border: 1px solid var(--border); padding: 7px 6px; text-align: center; white-space: nowrap; }}
   th {{ background: var(--th-bg); color: var(--th-text); }}
   tr:nth-child(even) {{ background: var(--row-alt); }}
+  .chart-scroll {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
   @media (max-width: 720px) {{
+    .chart-scroll svg {{ min-width: 600px; }}
+    .chart-scroll svg text {{ font-size: 17px; }}
     body {{ margin: 10px auto; padding: 0 10px 20px; }}
     .card, details.hist-box {{ padding: 14px; border-radius: 12px; }}
     h1 {{ font-size: 18px; }}
@@ -736,15 +780,15 @@ def build_district_page(cfg, moenv_all, now_dt):
     <div class="live-item">
       <div class="l">即時 PM2.5</div>
       <div class="v" style="color:var(--c-pm25)">{rt_pm25} <span style="font-size:13px">μg/m³</span></div>
-      {delta_pill(pm25_diff_yday, " μg/m³", invert_good=True)}
+      <div class="sub-v">移動平均 {rt_pm25_avg} μg/m³</div>
     </div>
     <div class="live-item">
-      <div class="l">今日氣溫</div>
+      <div class="l">今日均溫（預報）</div>
       <div class="v" style="color:var(--c-temp)">{today_t if today_t is not None else '-'}°C</div>
       {delta_pill(t_diff_yday, "°C")}
     </div>
     <div class="live-item">
-      <div class="l">今日濕度</div>
+      <div class="l">今日均濕（預報）</div>
       <div class="v" style="color:var(--c-rh)">{today_rh if today_rh is not None else '-'}%</div>
       {delta_pill(rh_diff_yday, "%")}
     </div>
@@ -782,8 +826,8 @@ def build_district_page(cfg, moenv_all, now_dt):
   </summary>
   <div class="hist-body">
     <div class="kpis">
-      <div class="kpi"><div class="v">{fmt(kpi['pm25_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['pm25_prev'])} ({diff_str(kpi['pm25_cur'], kpi['pm25_prev'])})</div><div class="l">年均 PM2.5 (μg/m³)</div></div>
-      <div class="kpi"><div class="v">{fmt(kpi['aqi_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['aqi_prev'])} ({diff_str(kpi['aqi_cur'], kpi['aqi_prev'])})</div><div class="l">年均 US AQI</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['pm25_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['pm25_prev'])} ({diff_str(kpi['pm25_cur'], kpi['pm25_prev'])})</div><div class="l">年均 PM2.5（模型估算）</div></div>
+      <div class="kpi"><div class="v">{fmt(kpi['aqi_cur'])}</div><div class="d">{prev_yr}: {fmt(kpi['aqi_prev'])} ({diff_str(kpi['aqi_cur'], kpi['aqi_prev'])})</div><div class="l">年均 AQI（美國算法・模型估算）</div></div>
       <div class="kpi"><div class="v">{fmt(kpi['t_cur'],'°C')}</div><div class="d">{prev_yr}: {fmt(kpi['t_prev'],'°C')} ({diff_str(kpi['t_cur'], kpi['t_prev'], '°C')})</div><div class="l">年均氣溫</div></div>
       <div class="kpi"><div class="v">{fmt(kpi['rh_cur'],'%')}</div><div class="d">{prev_yr}: {fmt(kpi['rh_prev'],'%')} ({diff_str(kpi['rh_cur'], kpi['rh_prev'], '%')})</div><div class="l">年均濕度</div></div>
       <div class="kpi"><div class="v">{fmt(kpi['rain_cur'],'mm')}</div><div class="d">{prev_yr}: {fmt(kpi['rain_prev'],'mm')} ({diff_str(kpi['rain_cur'], kpi['rain_prev'], 'mm', 0)})</div><div class="l">累積降雨量 ({ytd_label})</div></div>
@@ -863,6 +907,7 @@ function cycleTheme() {{
   applyTheme(next);
 }}
 applyTheme(localStorage.getItem("themeMode") || "auto");
+document.querySelectorAll(".chart-scroll").forEach(el => {{ el.scrollLeft = el.scrollWidth; }});
 
 (function checkStale() {{
   const buildMs = {build_ts_ms};

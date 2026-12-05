@@ -5,29 +5,27 @@ on:
     - cron: "15 */3 * * *" # 每 3 小時自動更新一次（UTC 對齊整點後 15 分）
   workflow_dispatch:
 
+# 預設只讀；需要寫入的權限只開給個別 job
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: "pages"
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  # 公開 repo 60 天沒有活動，GitHub 會自動停用排程；45 天沒 commit 就補一筆心跳。
+  # 獨立成一個 job：只有這裡能寫入 repo，失敗也不影響網頁更新。
+  keep-alive:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
 
-      - name: Keep-alive heartbeat (prevent 60-day schedule auto-disable)
-        if: github.event_name == 'schedule'
+      - name: Keep-alive heartbeat
         run: |
           LAST_TS=$(git log -1 --format=%ct)
           NOW_TS=$(date +%s)
@@ -41,6 +39,21 @@ jobs:
             git commit -m "chore: keep-alive heartbeat (${DAYS}d)"
             git push
           fi
+
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
