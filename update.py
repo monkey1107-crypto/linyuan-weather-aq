@@ -27,6 +27,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-065",
         "moenv_station": "林園",
         "moenv_note": "",
+        "station_badge": "林園",
         "coord_label": "環境部官方「林園」測站公開座標",
         "lat": 22.4795,
         "lon": 120.41175,
@@ -39,6 +40,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-065",
         "moenv_station": "小港",
         "moenv_note": "",
+        "station_badge": "小港",
         "coord_label": "環境部官方「小港」測站公開座標",
         "lat": 22.565832,
         "lon": 120.33774,
@@ -51,6 +53,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-065",
         "moenv_station": "大寮",
         "moenv_note": "",
+        "station_badge": "大寮",
         "coord_label": "環境部官方「大寮」測站公開座標",
         "lat": 22.564137,
         "lon": 120.42531,
@@ -63,6 +66,7 @@ DISTRICTS = [
         "cwa_dataset": "F-D0047-033",
         "moenv_station": "林園",
         "moenv_note": "（無東港站，採鄰近林園站參考）",
+        "station_badge": "林園（代用）",
         "coord_label": "屏東縣東港鎮公開座標",
         "lat": 22.468431,
         "lon": 120.446219,
@@ -447,7 +451,7 @@ def humidity_zone_bar(rh):
 
 def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563eb", fc_cur=None, fc_start_idx=None, zoomed=False, diff_thresh=None):
     W, H = (760, 290) if zoomed else (920, 270)
-    PL, PR, PT, PB = (28, 56, 42, 46) if zoomed else (24, 60, 34, 50)
+    PL, PR, PT, PB = (28, 64, 42, 46) if zoomed else (24, 60, 34, 50)
     PW, PH = W - PL - PR, H - PT - PB
     n = len(labels)
 
@@ -504,8 +508,13 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
                     short_u = unit.strip()
                     if short_u == "μg/m³":
                         short_u = ""
+                    is_last = (i == n - 1)
+                    dx = x - 6 if is_last else x + 5
+                    anchor = "end" if is_last else "start"
                     parts.append(
-                        f'<text x="{x + 5:.1f}" y="{ymid + 4:.1f}" font-size="11.5" font-weight="700" fill="{dcol}">'
+                        f'<text x="{dx:.1f}" y="{ymid + 4:.1f}" text-anchor="{anchor}" '
+                        f'font-size="11.5" font-weight="700" fill="{dcol}" '
+                        f'paint-order="stroke" stroke="var(--card)" stroke-width="3.5" stroke-linejoin="round">'
                         f'{diff:+.1f}{short_u}</text>'
                     )
 
@@ -533,7 +542,8 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
                 )
                 if show_vals:
                     parts.append(
-                        f'<text x="{x:.1f}" y="{y - 9:.1f}" text-anchor="middle" font-size="12" font-weight="700" fill="{color}">'
+                        f'<text x="{x:.1f}" y="{y - 9:.1f}" text-anchor="middle" font-size="12" font-weight="700" fill="{color}" '
+                        f'paint-order="stroke" stroke="var(--card)" stroke-width="3.5" stroke-linejoin="round">'
                         f'{v:.0f}</text>'
                     )
 
@@ -1053,6 +1063,16 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   .live-item .v {{ font-size: 22px; font-weight: 800; }}
   .live-item .l {{ font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }}
   .live-item .sub-v {{ font-size: 12px; color: var(--muted); margin-top: 4px; }}
+  .station-badge {{
+    display: inline-block;
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--kpi-bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 8px;
+    margin: 2px 0 4px;
+  }}
   .hi-icon {{ width: 52px; height: 52px; margin: 2px auto 4px; display: block; }}
   .aqi-scale {{
     position: relative;
@@ -1283,7 +1303,8 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   <div class="live-badge"><span class="live-dot"></span> 即時現況（對比昨日）</div>
   <div class="live-grid">
     <div class="live-item">
-      <div class="l">即時 AQI（{rt_status}{cfg.get('moenv_note','')}）</div>
+      <div class="l">即時 AQI（{rt_status}）</div>
+      <div class="station-badge">測站：{cfg.get('station_badge', cfg['moenv_station'])}</div>
       <div class="v" style="color:{aqi_color};font-size:28px;">{rt_aqi}</div>
       <div class="aqi-scale" title="綠(良) → 黃(普) → 紅(害) → 紫(極害)"><i class="rh-marker" style="left:{aqi_pct:.0f}%"></i></div>
       {pollutant_html}
@@ -1440,7 +1461,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
       • 氣象預報（<code>{cfg.get('cwa_dataset','F-D0047-065')}</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
       • 測站實測（<code>aqx_p_432</code>）：資料取自 <b>環境部（MOENV）環境資料開放平臺</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
       • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。<br>
-      • 在地活動與民生快訊：整合 <b>Google 新聞 RSS</b>（僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）、<b>高雄旅遊網開放資料</b>（<code>EventNgisXML</code>）及 <b>高雄市政府市政新聞開放資料</b>（依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用）。
+      • 在地活動與民生快訊：{"整合 <b>Google 新聞 RSS</b>（屏東東港、大鵬灣與鄰近高屏生活圈之在地活動與民生快訊，僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）。" if cfg["id"] == "donggang" else "整合 <b>Google 新聞 RSS</b>（僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）、<b>高雄旅遊網開放資料</b>（<code>EventNgisXML</code>）及 <b>高雄市政府市政新聞開放資料</b>（依 <a href=\"https://data.gov.tw/license\" target=\"_blank\" rel=\"noopener noreferrer\">政府資料開放授權條款第 1 版</a> 授權使用）。"}
     </div>
   </div>
 </details>
