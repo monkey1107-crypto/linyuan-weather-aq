@@ -472,7 +472,7 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
             f'stroke="var(--muted)" stroke-width="1" stroke-dasharray="3,3" opacity="0.6"/>'
         )
         parts.append(
-            f'<text x="{fx + fw/2:.1f}" y="{PT + 16}" text-anchor="middle" '
+            f'<text x="{W - PR - 6:.1f}" y="{PT + 16}" text-anchor="end" '
             f'font-size="{13 if zoomed else 11}" font-weight="700" fill="{color_main}">未來 72h 預估</text>'
         )
 
@@ -481,17 +481,43 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
         y = yp(v)
         parts.append(f'<line x1="{PL}" y1="{y:.1f}" x2="{W-PR}" y2="{y:.1f}" stroke="var(--grid)" stroke-width="1"/>')
         parts.append(f'<text x="{W-PR+8}" y="{y+5:.1f}" text-anchor="start" font-size="{13 if zoomed else 11}" fill="var(--muted)">{v:.0f}</text>')
-    parts.append(f'<text x="{W-PR+8}" y="{PT-12}" text-anchor="start" font-size="{13 if zoomed else 11}" fill="var(--muted)">{unit.strip()}</text>')
+    parts.append(f'<text x="{W-PR+8}" y="{PT-17}" text-anchor="start" font-size="{13 if zoomed else 11}" fill="var(--muted)">{unit.strip()}</text>')
 
     step_x = 1 if (zoomed or n <= 14) else max(1, n // 9)
-    for i, lbl in enumerate(labels):
-        if i % step_x == 0 or i == n - 1 or (fc_start_idx is not None and i == fc_start_idx):
-            x = xp(i)
-            parts.append(f'<text x="{x:.1f}" y="{H-PB+24}" text-anchor="middle" font-size="{13 if zoomed else 10.5}" fill="var(--muted)">{lbl}</text>')
+    # X-axis labels: first, last and the forecast start are always shown; a stepped label is
+    # skipped when it would sit closer than one label width to a label already shown (12-08 fix)
+    x_font = 13 if zoomed else 10.5
+    x_gap = max((len(str(l)) for l in labels), default=5) * x_font * 0.62 + 6
+    must = {0, n - 1} | ({fc_start_idx} if fc_start_idx is not None and 0 <= fc_start_idx < n else set())
+    shown = sorted(i for i in must if 0 <= i < n)
+    for i in range(n):
+        if i in must or i % step_x:
+            continue
+        if all(abs(xp(i) - xp(j)) >= x_gap for j in shown):
+            shown.append(i)
+    for i in sorted(shown):
+        parts.append(f'<text x="{xp(i):.1f}" y="{H-PB+30}" text-anchor="middle" font-size="{x_font}" fill="var(--muted)">{labels[i]}</text>')
 
     # In zoomed mode, draw explicit vertical difference bars & delta callouts where |cur - prev| >= diff_thresh
     if zoomed and diff_thresh is not None:
-        prev_had_diff = False
+        placed = []  # boxes (x0, y0, x1, y1) of callouts already drawn, so neighbours never touch (12-08 fix)
+
+        def place_callout(x, ymid, text, is_last):
+            w = len(text) * 7.2 + 4
+            sides = ("left", "right") if is_last else ("right", "left")
+            for dy in (0, -15, 15, -30, 30):
+                for side in sides:
+                    x0 = x - 7 - w if side == "left" else x + 6
+                    box = (x0 - 2, ymid + dy - 9, x0 + w + 2, ymid + dy + 7)
+                    if box[0] < PL - 4 or box[2] > W - PR + 4 or box[1] < PT - 4 or box[3] > H - PB:
+                        continue
+                    if all(box[2] <= b[0] or box[0] >= b[2] or box[3] <= b[1] or box[1] >= b[3] for b in placed):
+                        placed.append(box)
+                        return (x0 + w if side == "left" else x0), ymid + dy, ("end" if side == "left" else "start")
+            box = (x + 6, ymid - 9, x + 6 + w, ymid + 7)
+            placed.append(box)
+            return x + 6, ymid, "start"
+
         for i in range(n):
             v_cur = obs_cur[i] if obs_cur[i] is not None else (fc_cur[i] if fc_cur else None)
             v_prev = hist_prev[i]
@@ -505,29 +531,17 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
                     f'stroke="{dcol}" stroke-width="3.2" opacity="0.45"/>'
                 )
                 ymid = (y1 + y2) / 2
-                # Stagger vertically when consecutive points have callouts so 12-09 / 12-10 labels never collide
-                if prev_had_diff:
-                    ymid += 13
-                elif i + 1 < n:
-                    vc_n = obs_cur[i + 1] if obs_cur[i + 1] is not None else (fc_cur[i + 1] if fc_cur else None)
-                    vp_n = hist_prev[i + 1]
-                    if vc_n is not None and vp_n is not None and abs(vc_n - vp_n) >= diff_thresh:
-                        ymid -= 8
                 short_u = unit.strip()
                 if short_u == "μg/m³":
                     short_u = ""
-                is_last = (i == n - 1)
-                dx = x - 7 if is_last else x + 6
-                anchor = "end" if is_last else "start"
+                label = f'{diff:+.1f}{short_u}'
+                dx, ty, anchor = place_callout(x, ymid, label, i == n - 1)
                 parts.append(
-                    f'<text x="{dx:.1f}" y="{ymid + 4:.1f}" text-anchor="{anchor}" '
+                    f'<text x="{dx:.1f}" y="{ty + 4:.1f}" text-anchor="{anchor}" '
                     f'font-size="11.5" font-weight="700" fill="{dcol}" '
                     f'paint-order="stroke" stroke="var(--card)" stroke-width="4" stroke-linejoin="round">'
-                    f'{diff:+.1f}{short_u}</text>'
+                    f'{label}</text>'
                 )
-                prev_had_diff = True
-            else:
-                prev_had_diff = False
 
     def draw_line(vals, color, dash="", width=2.6, hollow=False, show_vals=False):
         seg = []

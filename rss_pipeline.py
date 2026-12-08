@@ -73,6 +73,20 @@ RSS_FEEDS = [
         ),
     },
     {
+        # 高雄市立社會教育館 is in 小港 (學府路), but news calls it 「高市社教館」 without 高雄/小港, so the local query missed it (12-08)
+        "id": "gnews_xiaogang_social_edu",
+        "name": "社教館活動",
+        "category": "event",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "url": (
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote("(社教館 OR 社會教育館) (高市 OR 高雄) when:30d")
+            + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        ),
+    },
+    {
         "id": "khh_travel_events",
         "name": "高雄旅遊網",
         "category": "event",
@@ -119,6 +133,7 @@ BLACKLIST = {
         "大樂透", "威力彩", "今彩539", "中獎", "彩券", "開獎",
         "造勢", "國民黨", "民進黨", "民眾黨", "藍營", "綠營", "團結之夜", "選舉補助款", "選前之夜",
         "拜票", "催票", "力挺", "好彩頭", "車隊", "助陣", "早市", "起家厝", "回防",
+        "車掃", "陪掃", "掃街", "掃市場", "聲援", "應援席", "競選", "參選", "選前", "選情",
     ],
     "entertainment_and_airport": [
         "接機", "送機", "追星", "粉絲", "手燈", "立牌", "偶像", "韓星",
@@ -135,7 +150,7 @@ OUT_OF_COUNTY_BLACKLIST = [
 ]
 
 KW_LINYUAN = ["林園", "中芸", "汕尾", "海洋濕地公園", "林園濕地", "清水巖", "林園工業區", "林園夜市"]
-KW_XIAOGANG = ["小港", "大林蒲", "紅毛港", "鳳鼻頭", "小港社教館", "社教館", "臨海工業區", "高雄國際機場"]
+KW_XIAOGANG = ["小港", "大林蒲", "紅毛港", "鳳鼻頭", "小港社教館", "社教館", "社會教育館", "臨海工業區", "高雄國際機場"]
 KW_DALIAO = ["大寮", "輔英", "大發工業區", "和發", "鳳林"]
 KW_DONGGANG = ["東港", "東隆宮", "華僑市場", "大鵬灣", "新園"]
 KW_NEARBY = ["鳳山", "衛武營", "前鎮", "草衙"]
@@ -151,6 +166,8 @@ ENTITY_RE = re.compile(
 
 KW_CAT_LIFE = ["登革熱", "疫情", "防災", "停水", "停電", "空品", "異味", "疏散", "遷村"]
 KW_CAT_TRAFFIC = ["航班", "機場", "交通管制", "改道", "捷運", "輕軌", "高鐵", "台鐵", "班機", "施工前說明會"]
+# An event title wins over traffic words found only in the summary or address (e.g. 「捷運站步行」 in 紅豆花田季, 12-08)
+EVENT_TITLE_RE = re.compile(r"(花田季|活動季|文化季|藝術季|生活節|音樂節|嘉年華|市集|派對|音樂會|演唱|展覽|特展|導覽|講座|工作坊|親子|燈會|煙火|跨年|聖誕|耶誕)")
 
 MEDIA_SUFFIX_RE = re.compile(r"\s*[-－—|｜]\s*([^-－—|｜]+)$")
 PREFIX_BRACKET_RE = re.compile(r"【.*?】|\[.*?\]|（.*?）")
@@ -192,8 +209,20 @@ def bigrams(s):
     return {s[i:i + 2] for i in range(len(s) - 1)}
 
 
+VENUE_RE = re.compile(r"(\w{2}分館|社教館|社會教育館)")  # specific venues only; a bare 圖書館 would merge different branches
+SEASON_RE = re.compile(r"(聖誕|耶誕|跨年|春節|元宵|中秋|端午|兒童節|母親節)")
+
+
 def extract_entities(text):
-    return {re.sub(r"\s+", "", m) for m in ENTITY_RE.findall(text or "")}
+    ents = {re.sub(r"\s+", "", m) for m in ENTITY_RE.findall(text or "")}
+    # Same venue + same holiday = one event however the title is worded (高市圖小港分館聖誕派對 ×3, 12-08).
+    # These "@" entities also merge across a 7-day window, because outlets report the same event days apart.
+    seasons = {"聖誕" if s == "耶誕" else s for s in SEASON_RE.findall(text or "")}
+    for v in set(VENUE_RE.findall(text or "")):
+        venue = "社教館" if v == "社會教育館" else v
+        for s in seasons:
+            ents.add("@" + venue + s)
+    return ents
 
 
 def is_similar_title(norm_a, norm_b, ent_a=None, ent_b=None, same_media=False):
@@ -258,8 +287,11 @@ def tag_proximity(item):
     item["district_tags"] = tags
 
     # Normalize category so health/epidemic/disaster -> notice ([民生]) and flights/MRT/traffic -> traffic ([交通])
+    title = item.get("title", "")
     if any(k in hay for k in KW_CAT_LIFE):
         item["category"] = "notice"
+    elif EVENT_TITLE_RE.search(title) and not any(k in title for k in KW_CAT_TRAFFIC):
+        item["category"] = "event"
     elif any(k in hay for k in KW_CAT_TRAFFIC):
         item["category"] = "traffic"
 
@@ -407,11 +439,15 @@ def deduplicate_items(items):
     for cand in ordered:
         is_dup = False
         for rep in kept:
-            if abs(cand.get("pub_ts", 0.0) - rep.get("pub_ts", 0.0)) <= 48 * 3600:
+            gap = abs(cand.get("pub_ts", 0.0) - rep.get("pub_ts", 0.0))
+            if gap <= 48 * 3600:
                 same_m = bool(cand.get("media_name") and cand.get("media_name") == rep.get("media_name"))
                 if is_similar_title(cand["_norm"], rep["_norm"], cand["_ent"], rep["_ent"], same_m):
                     is_dup = True
                     break
+            elif gap <= 7 * 86400 and any(e.startswith("@") for e in (cand["_ent"] & rep["_ent"])):
+                is_dup = True
+                break
         if is_dup:
             if cand.get("is_gnews"):
                 removed_gnews += 1
