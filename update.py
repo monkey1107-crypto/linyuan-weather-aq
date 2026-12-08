@@ -1531,7 +1531,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   <div class="hist-body">
     <div class="note-box" style="margin-top:0;margin-bottom:12px;">
       • <b>指標口徑與風向說明</b>：上方「即時現況」中的 AQI、PM2.5 與風向（<code>wind_direc</code>）為環境部「{cfg['moenv_station']}」測站實測值{cfg.get('moenv_note','')}（台灣 AQI 計算基準），氣象上「風向＝風從哪裡來」，箭頭指向風吹往的方向；「較昨日同時段」變化量採本系統保留的環境部 48 小時滾動實測快照（與 24 小時前 ±2 小時內測值比對）；「今日天氣與均溫（預報）」、下方歷史趨勢、年均值及「氣溫／濕度較昨日」則採 Open-Meteo / 歐盟 CAMS 全球模式格點估算（空品採 US AQI），兩者計算基準與空間尺度不同，僅供趨勢參考。<br>
-      • <b>座標與更新頻率</b>：模型格點採用{cfg['coord_label']}（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面由 GitHub Actions 每 3 小時自動建置更新一次。若點擊「📍 定位切換」，位置僅於您裝置瀏覽器本機比對最近分頁，不會上傳或儲存。
+      • <b>座標與更新頻率</b>：模型格點採用{cfg['coord_label']}（{cfg['lat']}°N, {cfg['lon']}°E），非個人位置；頁面約每 2 小時自動更新一次，偶爾會延後。若點擊「📍 定位切換」，位置僅於您裝置瀏覽器本機比對最近分頁，不會上傳或儲存。
     </div>
     <div class="license-footer">
       <b>資料來源與授權聲明：</b><br>
@@ -1587,7 +1587,9 @@ filterRss("local", document.querySelector(".rtab.active"));
   if (ageHrs > 6) {{
     const el = document.getElementById("staleBanner");
     el.style.display = "block";
-    el.innerHTML = "⚠️ <b>資料可能已過期</b>：本頁面已超過 " + Math.floor(ageHrs) + " 小時未更新（最後建置：{build_time_str}），請檢查 GitHub Actions 排程是否正常運作。";
+    el.innerHTML = "⚠️ <b>資料可能不是最新</b>：本頁已有 " + Math.floor(ageHrs) + " 小時沒有更新（最後更新：{build_time_str}），即時數值與預報可能和現在有落差。出門前請以 "
+      + '<a href="https://www.cwa.gov.tw/" target="_blank" rel="noopener noreferrer">中央氣象署</a>、'
+      + '<a href="https://airtw.moenv.gov.tw/" target="_blank" rel="noopener noreferrer">環境部空氣品質監測網</a> 的最新資訊為準。';
   }}
 }})();
 
