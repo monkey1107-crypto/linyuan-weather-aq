@@ -28,7 +28,7 @@ RSS_FEEDS = [
         "is_official": False,
         "url": (
             "https://news.google.com/rss/search?q="
-            + urllib.parse.quote("高雄 (林園 OR 小港) (活動 OR 市集 OR 導覽 OR 展覽 OR 節慶 OR 音樂) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案 when:30d")
+            + urllib.parse.quote("高雄 (林園 OR 小港 OR 小港社教館) (活動 OR 市集 OR 導覽 OR 展覽 OR 節慶 OR 音樂 OR 講座 OR 親子) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案 when:30d")
             + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
         ),
     },
@@ -117,7 +117,7 @@ BLACKLIST = {
         "罷免", "藍綠", "政黨", "選戰", "民調", "互嗆", "砲轟", "開嗆",
         "口水戰", "八卦", "外遇", "出軌", "離婚", "星座", "運勢",
         "大樂透", "威力彩", "今彩539", "中獎", "彩券", "開獎",
-        "造勢", "國民黨", "民進黨", "民眾黨", "藍營", "綠營", "團結之夜", "選舉補助款",
+        "造勢", "國民黨", "民進黨", "民眾黨", "藍營", "綠營", "團結之夜", "選舉補助款", "選前之夜",
         "拜票", "催票", "力挺", "好彩頭", "車隊", "助陣", "早市", "起家厝", "回防",
     ],
     "entertainment_and_airport": [
@@ -146,8 +146,11 @@ TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政
 AGGREGATOR_MEDIA = ["Yahoo", "LINE TODAY", "MSN", "PChome"]
 
 ENTITY_RE = re.compile(
-    r"(登革熱|\d+\s*週年|小港醫院|林園醫院|氣球展|大港開唱|微醺大飯店|停電|停水|空品|異味)"
+    r"(登革熱|\d+\s*週年|小港醫院|林園醫院|氣球展|大港開唱|微醺大飯店|停電|停水|空品|異味|聖誕派對|紅豆花田|大海開吃|畢業美展|無人船)"
 )
+
+KW_CAT_LIFE = ["登革熱", "疫情", "防災", "停水", "停電", "空品", "異味", "疏散", "遷村"]
+KW_CAT_TRAFFIC = ["航班", "機場", "交通管制", "改道", "捷運", "輕軌", "高鐵", "台鐵", "班機", "施工前說明會"]
 
 MEDIA_SUFFIX_RE = re.compile(r"\s*[-－—|｜]\s*([^-－—|｜]+)$")
 PREFIX_BRACKET_RE = re.compile(r"【.*?】|\[.*?\]|（.*?）")
@@ -175,7 +178,9 @@ def split_media_suffix(title):
 
 
 def normalize_title_for_dedup(clean_title):
-    s = PREFIX_BRACKET_RE.sub("", clean_title)
+    # Strip any secondary media/section suffixes too
+    s = re.sub(r"\s*[-－—|｜]\s*[^-－—|｜]+$", "", clean_title or "")
+    s = PREFIX_BRACKET_RE.sub("", s)
     s = PREFIX_WORD_RE.sub("", s).strip()
     s = PUNCT_SPACE_RE.sub("", s).lower()
     return s
@@ -191,7 +196,7 @@ def extract_entities(text):
     return {re.sub(r"\s+", "", m) for m in ENTITY_RE.findall(text or "")}
 
 
-def is_similar_title(norm_a, norm_b, ent_a=None, ent_b=None):
+def is_similar_title(norm_a, norm_b, ent_a=None, ent_b=None, same_media=False):
     if not norm_a or not norm_b:
         return False
     if norm_a == norm_b:
@@ -204,7 +209,13 @@ def is_similar_title(norm_a, norm_b, ent_a=None, ent_b=None):
     union = bg_a | bg_b
     if not union:
         return False
-    return (len(bg_a & bg_b) / len(union)) >= 0.30
+    j = len(bg_a & bg_b) / len(union)
+    if j >= 0.30:
+        return True
+    # Catch same-media rewrites of the same event (e.g. LIFE 生活網 publishing multiple variants)
+    if same_media and j >= 0.20 and len(bg_a & bg_b) >= 4:
+        return True
+    return False
 
 
 def parse_dt(dt_str):
@@ -245,6 +256,12 @@ def tag_proximity(item):
     if any(k in hay for k in KW_CITY_MAJOR) or item.get("feed_id") == "gnews_kaohsiung_major_events":
         tags.append("city_major")
     item["district_tags"] = tags
+
+    # Normalize category so health/epidemic/disaster -> notice ([民生]) and flights/MRT/traffic -> traffic ([交通])
+    if any(k in hay for k in KW_CAT_LIFE):
+        item["category"] = "notice"
+    elif any(k in hay for k in KW_CAT_TRAFFIC):
+        item["category"] = "traffic"
 
     if any(k in hay for k in KW_LIFE_PRIORITY):
         item["priority_tag"] = "民生提醒"
@@ -391,7 +408,8 @@ def deduplicate_items(items):
         is_dup = False
         for rep in kept:
             if abs(cand.get("pub_ts", 0.0) - rep.get("pub_ts", 0.0)) <= 48 * 3600:
-                if is_similar_title(cand["_norm"], rep["_norm"], cand["_ent"], rep["_ent"]):
+                same_m = bool(cand.get("media_name") and cand.get("media_name") == rep.get("media_name"))
+                if is_similar_title(cand["_norm"], rep["_norm"], cand["_ent"], rep["_ent"], same_m):
                     is_dup = True
                     break
         if is_dup:

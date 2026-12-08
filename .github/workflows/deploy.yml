@@ -2,7 +2,7 @@ name: Update and Deploy Linyuan & Xiaogang Weather & AQ Dashboard
 
 on:
   schedule:
-    - cron: "15 */3 * * *" # 每 3 小時自動更新一次（UTC 對齊整點後 15 分）
+    - cron: "17 */2 * * *" # 每 2 小時錯開整點尖峰（避開 :00/:15/:30/:45 排隊潮）
   workflow_dispatch:
 
 # 預設只讀；需要寫入的權限只開給個別 job
@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false # 不取消進行中的排程或手動部署
 
 jobs:
   # 公開 repo 60 天沒有活動，GitHub 會自動停用排程；45 天沒 commit 就補一筆心跳。
@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Keep-alive heartbeat
         run: |
@@ -37,6 +39,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add .heartbeat
             git commit -m "chore: keep-alive heartbeat (${DAYS}d)"
+            git pull --rebase origin main
             git push
           fi
 

@@ -491,32 +491,43 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
 
     # In zoomed mode, draw explicit vertical difference bars & delta callouts where |cur - prev| >= diff_thresh
     if zoomed and diff_thresh is not None:
+        prev_had_diff = False
         for i in range(n):
             v_cur = obs_cur[i] if obs_cur[i] is not None else (fc_cur[i] if fc_cur else None)
             v_prev = hist_prev[i]
-            if v_cur is not None and v_prev is not None:
+            if v_cur is not None and v_prev is not None and abs(v_cur - v_prev) >= diff_thresh:
                 diff = v_cur - v_prev
-                if abs(diff) >= diff_thresh:
-                    x = xp(i)
-                    y1, y2 = yp(v_cur), yp(v_prev)
-                    dcol = "#ef4444" if diff > 0 else "#3b82f6"
-                    parts.append(
-                        f'<line x1="{x:.1f}" y1="{y1:.1f}" x2="{x:.1f}" y2="{y2:.1f}" '
-                        f'stroke="{dcol}" stroke-width="3.2" opacity="0.45"/>'
-                    )
-                    ymid = (y1 + y2) / 2
-                    short_u = unit.strip()
-                    if short_u == "μg/m³":
-                        short_u = ""
-                    is_last = (i == n - 1)
-                    dx = x - 6 if is_last else x + 5
-                    anchor = "end" if is_last else "start"
-                    parts.append(
-                        f'<text x="{dx:.1f}" y="{ymid + 4:.1f}" text-anchor="{anchor}" '
-                        f'font-size="11.5" font-weight="700" fill="{dcol}" '
-                        f'paint-order="stroke" stroke="var(--card)" stroke-width="3.5" stroke-linejoin="round">'
-                        f'{diff:+.1f}{short_u}</text>'
-                    )
+                x = xp(i)
+                y1, y2 = yp(v_cur), yp(v_prev)
+                dcol = "#ef4444" if diff > 0 else "#3b82f6"
+                parts.append(
+                    f'<line x1="{x:.1f}" y1="{y1:.1f}" x2="{x:.1f}" y2="{y2:.1f}" '
+                    f'stroke="{dcol}" stroke-width="3.2" opacity="0.45"/>'
+                )
+                ymid = (y1 + y2) / 2
+                # Stagger vertically when consecutive points have callouts so 12-09 / 12-10 labels never collide
+                if prev_had_diff:
+                    ymid += 13
+                elif i + 1 < n:
+                    vc_n = obs_cur[i + 1] if obs_cur[i + 1] is not None else (fc_cur[i + 1] if fc_cur else None)
+                    vp_n = hist_prev[i + 1]
+                    if vc_n is not None and vp_n is not None and abs(vc_n - vp_n) >= diff_thresh:
+                        ymid -= 8
+                short_u = unit.strip()
+                if short_u == "μg/m³":
+                    short_u = ""
+                is_last = (i == n - 1)
+                dx = x - 7 if is_last else x + 6
+                anchor = "end" if is_last else "start"
+                parts.append(
+                    f'<text x="{dx:.1f}" y="{ymid + 4:.1f}" text-anchor="{anchor}" '
+                    f'font-size="11.5" font-weight="700" fill="{dcol}" '
+                    f'paint-order="stroke" stroke="var(--card)" stroke-width="4" stroke-linejoin="round">'
+                    f'{diff:+.1f}{short_u}</text>'
+                )
+                prev_had_diff = True
+            else:
+                prev_had_diff = False
 
     def draw_line(vals, color, dash="", width=2.6, hollow=False, show_vals=False):
         seg = []
@@ -541,9 +552,15 @@ def svg_chart(labels, obs_cur, hist_prev, y_min, y_max, unit, color_main="#2563e
                     f'<title>{labels[i]}: {v}{unit}</title></circle>'
                 )
                 if show_vals:
+                    # Avoid placing value label directly on top of the 2025 gray reference line
+                    lbl_y = y - 10
+                    if hist_prev[i] is not None:
+                        y_prev = yp(hist_prev[i])
+                        if 0 <= (y - y_prev) <= 18:
+                            lbl_y = y + 17
                     parts.append(
-                        f'<text x="{x:.1f}" y="{y - 9:.1f}" text-anchor="middle" font-size="12" font-weight="700" fill="{color}" '
-                        f'paint-order="stroke" stroke="var(--card)" stroke-width="3.5" stroke-linejoin="round">'
+                        f'<text x="{x:.1f}" y="{lbl_y:.1f}" text-anchor="middle" font-size="12" font-weight="700" fill="{color}" '
+                        f'paint-order="stroke" stroke="var(--card)" stroke-width="4" stroke-linejoin="round">'
                         f'{v:.0f}</text>'
                     )
 
@@ -610,14 +627,14 @@ def build_rss_html(rss_items, district_id):
 
     for idx, it in enumerate(display_items):
         cat = it.get("category", "notice")
-        is_life = "1" if (cat == "notice" or it.get("priority_tag") == "民生提醒") else "0"
+        is_life = "1" if (cat in ("notice", "traffic") or it.get("priority_tag") == "民生提醒") else "0"
         is_local = "1" if id(it) in local_ids else "0"
         title_esc = htmlmod.escape(it.get("title", ""))
         link_esc = htmlmod.escape(it.get("link", "#"))
         media_esc = htmlmod.escape(it.get("media_name") or it.get("source_name") or "")
         pub_s = (it.get("published_at") or "")[:16].replace("T", " ")
         loc_s = f' · 📍{htmlmod.escape(it["location"])}' if it.get("location") else ""
-        cat_lbl = "活動" if cat == "event" else "民生"
+        cat_lbl = "活動" if cat == "event" else ("交通" if cat == "traffic" else "民生")
         rows.append(
             f'<a class="rss-item" data-idx="{idx}" data-cat="{cat}" data-life="{is_life}" data-local="{is_local}" '
             f'href="{link_esc}" target="_blank" rel="noopener noreferrer">'
@@ -897,6 +914,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
 <style>
   :root {{
     --bg: #f1f5f9;
+    --sticky-bg: rgba(241, 245, 249, 0.88);
     --card: #ffffff;
     --text: #0f172a;
     --muted: #64748b;
@@ -917,6 +935,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   @media (prefers-color-scheme: dark) {{
     :root:not([data-theme="light"]) {{
       --bg: #0b1120;
+      --sticky-bg: rgba(11, 17, 32, 0.88);
       --card: #111827;
       --text: #f1f5f9;
       --muted: #94a3b8;
@@ -937,6 +956,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   }}
   :root[data-theme="dark"] {{
     --bg: #0b1120;
+    --sticky-bg: rgba(11, 17, 32, 0.88);
     --card: #111827;
     --text: #f1f5f9;
     --muted: #94a3b8;
@@ -965,23 +985,55 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     transition: background 0.2s, color 0.2s;
   }}
   .top-bar {{
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: var(--sticky-bg);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+    padding: 8px 10px;
+    margin: -16px -12px 14px;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
   }}
-  .nav-group {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+  .nav-group {{ display: flex; gap: 6px; flex-wrap: wrap; }}
   .nav-pill {{
     text-decoration: none;
     background: var(--card);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 999px;
-    padding: 6px 14px;
+    padding: 5px 12px;
     font-size: 13px;
     font-weight: 600;
+    white-space: nowrap;
+  }}
+  .chart-head {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 14px 0 4px;
+    flex-wrap: wrap;
+  }}
+  .chart-head h3 {{
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 800;
+    color: var(--text);
+  }}
+  .unit-badge {{
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--kpi-bg);
+    border: 1px solid var(--border);
+    color: var(--muted);
   }}
   .nav-pill.active {{
     background: var(--live-border);
@@ -1271,7 +1323,12 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   @media (max-width: 720px) {{
     .chart-scroll svg {{ min-width: 600px; }}
     .chart-scroll svg text {{ font-size: 17px; }}
-    body {{ margin: 10px auto; padding: 0 10px 20px; }}
+    body {{ margin: 0 auto; padding: 0 10px 20px; }}
+    .top-bar {{ margin: 0 -10px 12px; padding: 6px 10px; gap: 6px; }}
+    .nav-group {{ flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; scrollbar-width: none; padding-bottom: 2px; }}
+    .nav-group::-webkit-scrollbar {{ display: none; }}
+    .nav-pill {{ padding: 4px 10px; font-size: 12.5px; }}
+    .theme-btn {{ padding: 4px 9px; font-size: 11.5px; }}
     .card, details.hist-box {{ padding: 14px; border-radius: 12px; }}
     h1 {{ font-size: 18px; }}
     h2 {{ font-size: 15px; }}
@@ -1340,6 +1397,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
 <div class="card">
   <h2>1. 放大檢視：近期現況 ＋ 未來 72h 預估趨勢（{z_range_label}）</h2>
   <p class="sub" style="margin-bottom:8px;">數值顯性標示於折線上方；垂直色線標出與去年同期差異顯著處（溫差 ≥2°C、濕差 ≥8%、PM2.5 差 ≥5）</p>
+  <div class="chart-head"><h3>🌫️ PM2.5 細懸浮微粒趨勢</h3><span class="unit-badge">單位：µg/m³</span></div>
   <div class="legend">
     <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} 現況</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 未來 72h 預估</span>
@@ -1347,14 +1405,16 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   </div>
   {svg_zoom_pm25}
 
-  <div class="legend" style="margin-top:12px;">
+  <div class="chart-head"><h3>🌡️ 氣溫變化趨勢</h3><span class="unit-badge">單位：°C</span></div>
+  <div class="legend">
     <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫現況</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估</span>
     <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
   </div>
   {svg_zoom_t}
 
-  <div class="legend" style="margin-top:12px;">
+  <div class="chart-head"><h3>💧 相對濕度趨勢</h3><span class="unit-badge">單位：%</span></div>
+  <div class="legend">
     <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度現況</span>
     <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估</span>
     <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
@@ -1368,6 +1428,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     <span class="hist-hint">點擊展開／收合</span>
   </summary>
   <div class="hist-body">
+    <div class="chart-head" style="margin-top:0;"><h3>🌫️ PM2.5 細懸浮微粒趨勢</h3><span class="unit-badge">單位：µg/m³</span></div>
     <div class="legend">
       <span><i class="line-swatch" style="border-color:var(--c-pm25)"></i>{cur_yr} 現況</span>
       <span><i class="line-swatch line-dashed" style="border-color:var(--c-pm25)"></i>{cur_yr} 未來 72h 預估</span>
@@ -1375,14 +1436,16 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     </div>
     {svg_recent_pm25}
 
-    <div class="legend" style="margin-top:12px;">
+    <div class="chart-head"><h3>🌡️ 氣溫變化趨勢</h3><span class="unit-badge">單位：°C</span></div>
+    <div class="legend">
       <span><i class="line-swatch" style="border-color:var(--c-temp)"></i>{cur_yr} 氣溫現況</span>
       <span><i class="line-swatch line-dashed" style="border-color:var(--c-temp)"></i>{cur_yr} 72h 氣溫預估</span>
       <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
     </div>
     {svg_recent_t}
 
-    <div class="legend" style="margin-top:12px;">
+    <div class="chart-head"><h3>💧 相對濕度趨勢</h3><span class="unit-badge">單位：%</span></div>
+    <div class="legend">
       <span><i class="line-swatch" style="border-color:var(--c-rh)"></i>{cur_yr} 濕度現況</span>
       <span><i class="line-swatch line-dashed" style="border-color:var(--c-rh)"></i>{cur_yr} 72h 濕度預估</span>
       <span><i class="line-swatch line-dotted" style="border-color:var(--hist-line)"></i>{prev_yr} 同期參考</span>
