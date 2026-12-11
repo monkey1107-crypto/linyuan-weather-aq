@@ -138,7 +138,11 @@ def update_moenv_history(moenv_all, now_dt):
                 pm25_v = float(rec.get("pm2.5"))
             except (TypeError, ValueError):
                 pm25_v = None
-            snaps.append({"ts": cur_ts, "pub": rec.get("publishtime", ""), "aqi": aqi_v, "pm25": pm25_v})
+            try:
+                wind_v = float(rec.get("wind_speed"))
+            except (TypeError, ValueError):
+                wind_v = None
+            snaps.append({"ts": cur_ts, "pub": rec.get("publishtime", ""), "aqi": aqi_v, "pm25": pm25_v, "wind": wind_v})
         hist[st] = snaps
 
     try:
@@ -1638,6 +1642,34 @@ function detectNearest() {{
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
     print(f"Generated {out_path} (errors={len(errors)})")
+
+    # Trial page (dist/beta/). Isolated: any failure here leaves the page above untouched.
+    try:
+        import beta_page
+        try:
+            wind_diff_yday = round(float(rt_wind) - yday_snap["wind"], 1) if (yday_snap and yday_snap.get("wind") is not None) else None
+        except (TypeError, ValueError):
+            wind_diff_yday = None
+        beta_page.write_district_page(OUT_DIR, {
+            "cfg": cfg, "districts": DISTRICTS, "errors": errors,
+            "build_time_str": build_time_str, "rt_time": rt_time,
+            "rt_aqi": rt_aqi, "rt_status": rt_status, "rt_pm25": rt_pm25, "rt_pm25_avg": rt_pm25_avg,
+            "rt_wind": rt_wind, "rt_wind_dir": rt_wind_dir,
+            "aqi_color": aqi_color, "aqi_pct": aqi_pct,
+            "aqi_diff_yday": aqi_diff_yday, "pm25_diff_yday": pm25_diff_yday, "wind_diff_yday": wind_diff_yday,
+            "today_wx": today_wx, "today_pop": today_pop, "today_t": today_t,
+            "today_t_min": today_t_min, "today_t_max": today_t_max, "today_rh": today_rh,
+            "t_diff_yday": t_diff_yday, "rh_diff_yday": rh_diff_yday,
+            "wx_icon_html": wx_icon_html, "drop_icon_html": drop_icon_html,
+            "zoom": {
+                "labels": z_mds, "today_idx": z_fc_idx,
+                "pm25_obs": r_pm25_obs[z_start:], "pm25_fc": r_pm25_fc[z_start:], "pm25_prev": r_pm25_prev[z_start:],
+                "t_obs": r_t_obs[z_start:], "t_fc": r_t_fc[z_start:], "t_prev": r_t_prev[z_start:],
+                "rh_obs": r_rh_obs[z_start:], "rh_fc": r_rh_fc[z_start:], "rh_prev": r_rh_prev[z_start:],
+            },
+        })
+    except Exception as e:
+        print(f"WARN: beta page for {cfg['id']} failed: {type(e).__name__}: {e}", file=sys.stderr)
     return errors
 
 
