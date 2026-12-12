@@ -97,7 +97,11 @@ body.show-prev .prevbtn{background:var(--pill-info-bg)}
 .row-v{font-size:22px;font-weight:800}
 .row-v small{font-size:12px;font-weight:600;color:var(--muted)}
 .row svg{width:100%;height:auto;display:block}
-.row text{fill:var(--muted);paint-order:stroke;stroke:var(--halo);stroke-width:5px;stroke-linejoin:round}
+.row text{fill:var(--muted)}
+.row text.strong{paint-order:stroke;stroke:var(--halo);stroke-width:4px;stroke-linejoin:round}
+.row-k{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}
+.row-k i{display:inline-block;width:12px;height:9px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1px solid var(--divider)}
+.row-k i.ln{height:0;border:0;border-top:1.5px solid var(--ref);vertical-align:3px}
 .row text.strong{fill:var(--text);font-weight:700}
 .prev-line{display:none}
 body.show-prev .prev-line{display:inline}
@@ -176,14 +180,14 @@ X0, X1, Y0, Y1 = 8.0, 552.0, 8.0, 106.0
 TREND_SPECS = {
     "pm25": {"name": "細懸浮微粒 PM2.5", "icon": "🌫️", "unit": "μg/m³", "color": "var(--c-pm25)",
              "lo": 0, "hi": 45, "fmt": "{:.0f}",
-             "bands": [(0, 15.4, "--band-good", "良好 ≤15"), (15.4, 35.4, "--band-mid", "普通 15–35"), (35.4, 45, "--band-bad", "")],
+             "bands": [(0, 15.4, "--band-good", "良好 ≤15"), (15.4, 35.4, "--band-mid", "普通 15–35"), (35.4, 45, "--band-bad", "偏高 &gt;35")],
              "refs": [15.4, 35.4]},
     "t": {"name": "氣溫", "icon": "🌡️", "unit": "°C", "color": "var(--c-temp)",
           "lo": 12, "hi": 34, "fmt": "{:.0f}°",
           "bands": [], "refs": [20, 25], "ref_labels": True, "low": True},
     "rh": {"name": "相對濕度", "icon": "💧", "unit": "%", "color": "var(--c-rh)",
            "lo": 40, "hi": 100, "fmt": "{:.0f}%",
-           "bands": [(50, 70, "--band-good", "舒適 50–70"), (70, 100, "--band-humid", "潮濕 >70")],
+           "bands": [(50, 70, "--band-good", "舒適 50–70"), (70, 100, "--band-humid", "潮濕 &gt;70")],
            "refs": [50, 70]},
 }
 
@@ -233,17 +237,17 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
     lo, hi = s["lo"], s["hi"]
     n = len(labels)
     parts = []
-    labels_late = []  # band / reference labels, drawn after the lines so lines never cover them
+    keys = []  # legend shown above the chart, so no text sits inside the plot area
     for b_lo, b_hi, var, txt in s["bands"]:
         y_top, y_bot = _y(b_hi, lo, hi), _y(b_lo, lo, hi)
         parts.append(f'<rect x="0" y="{y_top:.1f}" width="560" height="{y_bot - y_top:.1f}" style="fill:var({var})"/>')
         if txt:
-            labels_late.append(f'<text x="8" y="{y_top + 17:.1f}" font-size="17">{txt}</text>')
+            keys.append(f'<span><i style="background:var({var})"></i>{txt}</span>')
+    if s.get("ref_labels") and len(s["refs"]) == 2:
+        keys.append(f'<span><i class="ln"></i>上線 {s["refs"][1]:.0f}°、下線 {s["refs"][0]:.0f}°</span>')
     for r in s["refs"]:
         yr = _y(r, lo, hi)
         parts.append(f'<rect x="0" y="{yr - 0.75:.1f}" width="560" height="1.5" style="fill:var(--ref)"/>')
-        if s.get("ref_labels"):
-            labels_late.append(f'<text x="8" y="{yr - 5:.1f}" font-size="17">{r:.0f}°</text>')
 
     now_x = _x(today_idx, n)
     parts.append(f'<line x1="{now_x:.1f}" y1="4" x2="{now_x:.1f}" y2="108" style="stroke:var(--axis)" stroke-dasharray="3 3"/>')
@@ -259,17 +263,15 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
     if now_v is not None:
         parts.append(f'<circle cx="{now_x:.1f}" cy="{_y(now_v, lo, hi):.1f}" r="5" style="fill:{s["color"]}"/>')
 
-    parts.extend(labels_late)
-
     ahead = [(i, fc[i]) for i in range(today_idx, n) if i < len(fc) and fc[i] is not None]
 
     def marker(i, v, prefix, above):
         x, y = _x(i, n), _y(v, lo, hi)
-        ty = y - 10 if above else y + 22
+        ty = y - 9 if above else y + 18
         ty = max(18, min(104, ty))
         anchor = "end" if x > 500 else ("start" if x < 60 else "middle")
         return (f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" style="fill:var(--dot-fill);stroke:{s["color"]}" stroke-width="2"/>'
-                f'<text class="strong" x="{x:.1f}" y="{ty:.1f}" font-size="17" text-anchor="{anchor}">{prefix}{s["fmt"].format(v)}</text>')
+                f'<text class="strong" x="{x:.1f}" y="{ty:.1f}" font-size="13" text-anchor="{anchor}">{prefix}{s["fmt"].format(v)}</text>')
 
     if ahead:
         pi, pv = max(ahead, key=lambda t: t[1])
@@ -287,6 +289,7 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
     aria = f'{s["name"]}：左邊是過去幾天，「今天」之後是預報'
     return (f'<div class="row"><div class="row-h"><div class="row-n">{s["icon"]} {s["name"]}</div>'
             f'<div class="row-v" style="color:{s["color"]}">{now_txt} <small>{s["unit"]}（今日平均）</small></div></div>'
+            f'<div class="row-k">{"".join(keys)}</div>'
             f'<svg viewBox="0 0 560 126" role="img" aria-label="{aria}">{"".join(parts)}</svg></div>')
 
 
@@ -382,7 +385,7 @@ def render_district_page(ctx):
 {rows}
 {WAVE}
 </section>
-<a class="emboss linkrow" href="{orig}#rssList"><div style="flex:1"><b>在地活動與民生快訊</b><span class="d">活動市集、市政與民生、停水停電（目前在原版頁面）</span></div>
+<a class="emboss linkrow" href="news-{cfg["id"]}.html"><div style="flex:1"><b>在地活動與民生快訊</b><span class="d">在地優先、活動市集、市政與民生、停水停電</span></div>
 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a>
 <a class="emboss linkrow" href="{orig}"><div style="flex:1"><b>近 30 天、歷史對照與資料來源</b><span class="d">年度對照、月度趨勢、官方連結與授權說明（在原版頁面）</span></div>
 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a>
@@ -410,4 +413,207 @@ def write_district_page(out_dir, ctx):
     with open(path, "w", encoding="utf-8") as f:
         f.write(page)
     print(f"Generated {path} (beta)")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Trial news page: dist/beta/news-<id>.html
+# Gets the already-ranked RSS items from update.py; fetches nothing itself.
+# ---------------------------------------------------------------------------
+
+NEWS_SHOW = 5          # items shown before "看更多"
+NEWS_CAP = 15          # items per section at most
+NEWS_ALERT_KW = ("停水", "停電", "管制", "異味", "空品")
+DISTRICT_LABELS = [("linyuan", "林園"), ("xiaogang", "小港"), ("daliao", "大寮"), ("donggang", "東港")]
+
+NEWS_SECTIONS = [
+    # key, title, subtitle, image, placeholder colour, badge tone
+    ("local", "在地優先", "本區和鄰近的大小事", "news-local.jpg", "#dbeafe", "blue"),
+    ("event", "活動市集", "假日去哪走走", "news-market.jpg", "#fef3c7", "amber"),
+    ("civic", "市政與民生", "公告、補助、交通", "news-civic.jpg", "#dcfce7", "green"),
+    ("alert", "停水停電・警示", "會影響生活的通知", "news-utility.jpg", "#f3d6d4", "red"),
+]
+
+NEWS_CSS = """
+.backbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 14px;margin:0 0 16px;border-radius:999px}
+.backbar a{display:inline-flex;align-items:center;gap:6px;min-height:40px;text-decoration:none;font-size:14px;font-weight:700}
+.backbar span{font-size:12.5px;color:var(--muted)}
+.ngrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+.nsec{padding:10px 10px 40px}
+.nhero{position:relative;height:150px;border-radius:22px;overflow:hidden;background-size:cover;background-position:center}
+.nhero .lab{position:absolute;left:14px;bottom:12px;background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--glass-border);border-radius:18px;padding:8px 14px}
+.nhero .lab div{font-size:12px;color:var(--muted)}
+.nbody{padding:4px 8px 0}
+.nitem{display:block;text-decoration:none;color:var(--text);padding:10px 0;border-bottom:1px solid var(--divider)}
+.nmeta{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;font-size:11.5px;color:var(--muted);margin-bottom:3px}
+.nmeta .when{margin-left:auto}
+.ntitle{font-size:14.5px;font-weight:600;line-height:1.45}
+.ntag{font-weight:700;padding:1px 7px;border-radius:999px}
+.t-blue{background:rgba(37,99,235,0.14);color:#1d4ed8}
+.t-amber{background:rgba(245,158,11,0.16);color:#b45309}
+.t-green{background:rgba(22,163,74,0.14);color:#15803d}
+.t-red{background:rgba(239,68,68,0.16);color:#b91c1c}
+.t-gray{background:rgba(148,163,184,0.2);color:#475569}
+@media (prefers-color-scheme: dark){
+  .t-blue{background:rgba(59,130,246,0.22);color:#93c5fd}
+  .t-amber{background:rgba(245,158,11,0.2);color:#fcd34d}
+  .t-green{background:rgba(34,197,94,0.18);color:#86efac}
+  .t-red{background:rgba(239,68,68,0.2);color:#fca5a5}
+  .t-gray{background:rgba(148,163,184,0.18);color:#cbd5e1}
+  .nhero{filter:brightness(0.82)}
+}
+.nempty{font-size:13px;color:var(--muted);padding:14px 0 4px;margin:0}
+details.more>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;min-height:40px;margin-top:12px;padding:0 18px;border-radius:999px;font-size:13px;font-weight:700;color:var(--link)}
+details.more>summary::-webkit-details-marker{display:none}
+details.more[open]>summary{margin-bottom:4px}
+details.more>summary:active{transform:scale(0.97)}
+"""
+
+
+def _hx(v):
+    return htmlmod.escape(str(v)) if v is not None else ""
+
+
+def _news_is_local(it, district_id):
+    tags = it.get("district_tags", [])
+    if district_id in tags:
+        return True
+    if district_id == "donggang":
+        return any(t in tags for t in ("linyuan", "daliao", "xiaogang"))
+    return any(t in tags for t in ("linyuan", "xiaogang", "daliao", "donggang", "nearby")) and "city_major" not in tags
+
+
+def _news_is_alert(it):
+    if it.get("priority_tag") == "民生提醒":
+        return True
+    title = it.get("title", "")
+    return any(k in title for k in NEWS_ALERT_KW)
+
+
+def split_news(ranked, district_id):
+    """Sort already-ranked items into the four sections. An item can sit in more than one."""
+    out = {k: [] for k, *_ in NEWS_SECTIONS}
+    for it in ranked:
+        cat = it.get("category", "notice")
+        alert = _news_is_alert(it)
+        if _news_is_local(it, district_id):
+            out["local"].append(it)
+        if cat == "event":
+            out["event"].append(it)
+        if alert:
+            out["alert"].append(it)
+        elif cat in ("notice", "traffic"):
+            out["civic"].append(it)
+    # same fallback as the original page: keep 在地優先 at 5+ items when there is news at all
+    if len(out["local"]) < 5:
+        for it in ranked:
+            if it not in out["local"]:
+                out["local"].append(it)
+            if len(out["local"]) >= 5:
+                break
+    return {k: v[:NEWS_CAP] for k, v in out.items()}
+
+
+def _news_badge(it, district_id):
+    tags = it.get("district_tags", [])
+    names = dict(DISTRICT_LABELS)
+    if district_id in tags:
+        b = f'<span class="ntag t-blue">{names.get(district_id, district_id)}</span>'
+    else:
+        sub = [lbl for k, lbl in DISTRICT_LABELS if k in tags]
+        if sub:
+            b = f'<span class="ntag t-blue">{"・".join(sub)}</span>'
+        elif "nearby" in tags:
+            b = '<span class="ntag t-amber">鄰近・市區</span>'
+        else:
+            b = '<span class="ntag t-gray">全高雄</span>'
+    cat = it.get("category", "notice")
+    cat_lbl, tone = ("活動", "amber") if cat == "event" else (("交通", "green") if cat == "traffic" else ("民生", "green"))
+    b += f'<span class="ntag t-{tone}">{cat_lbl}</span>'
+    if it.get("priority_tag"):
+        b += f'<span class="ntag t-red">{_hx(it["priority_tag"])}</span>'
+    return b
+
+
+def _news_item(it, district_id):
+    link = it.get("link") or "#"
+    if not str(link).startswith(("http://", "https://")):
+        link = "#"
+    media = it.get("media_name") or it.get("source_name") or ""
+    pub = (it.get("published_at") or "")[:16].replace("T", " ")
+    when = " · ".join(x for x in (_hx(media), _hx(pub)) if x)
+    loc = f'<span>📍{_hx(it["location"])}</span>' if it.get("location") else ""
+    return (f'<a class="nitem" href="{_hx(link)}" target="_blank" rel="noopener noreferrer">'
+            f'<div class="nmeta">{_news_badge(it, district_id)}{loc}<span class="when">{when}</span></div>'
+            f'<div class="ntitle">{_hx(it.get("title", ""))}</div></a>')
+
+
+def render_news_page(ctx):
+    cfg = ctx["cfg"]
+    district_id = cfg["id"]
+    title = _hx(cfg["title"])
+    sections = split_news(ctx.get("news_ranked") or [], district_id)
+    tabs = "".join(
+        f'<a class="tab{" on" if d["id"] == district_id else ""}" href="news-{d["id"]}.html">{_hx(d["title"])}</a>'
+        for d in ctx["districts"]
+    )
+    blocks = []
+    for key, name, sub, img, ph, _tone in NEWS_SECTIONS:
+        items = sections[key]
+        if items:
+            first = "".join(_news_item(it, district_id) for it in items[:NEWS_SHOW])
+            rest = items[NEWS_SHOW:]
+            more = (f'<details class="more"><summary class="emboss">看更多{name}（{len(rest)} 則）</summary>'
+                    f'{"".join(_news_item(it, district_id) for it in rest)}</details>') if rest else ""
+            body = first + more
+        else:
+            body = '<p class="nempty">目前沒有這一類的快訊。</p>'
+        blocks.append(
+            f'<section class="glass nsec" aria-labelledby="h-{key}">'
+            f'<div class="nhero" style="background-color:{ph};background-image:url({img})">'
+            f'<div class="lab"><h2 id="h-{key}">{name}</h2><div>{sub}</div></div></div>'
+            f'<div class="nbody">{body}</div>{WAVE}</section>'
+        )
+    has_any = any(sections.values())
+    note = "" if has_any else '<p class="errnote">目前暫無快訊資料，下次更新時會再抓一次。</p>'
+    back = cfg["filename"]
+    return f"""<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<title>{title} 在地活動與民生快訊（新版試用）</title>
+<style>{CSS}{NEWS_CSS}</style>
+</head>
+<body>
+<div class="bgimg" aria-hidden="true"></div>
+{BLOBS}
+<div class="wrap">
+<nav class="topbar" aria-label="切換地區">{tabs}</nav>
+<div class="glass backbar" style="padding-bottom:6px"><a href="{back}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>回到{title}空品與天氣</a>
+<span>頁面更新：{_hx(ctx.get("build_time_str", ""))}・標題連回原文</span></div>
+<h1 style="margin:0 4px 4px">{title} 在地活動與民生快訊</h1>
+<p class="trial">依內容分成四個版塊，同一則可能出現在不同版塊。這是新版試用頁，<a href="../{cfg["filename"]}#rssList">原版快訊在這裡</a>。</p>
+{note}
+<div class="ngrid">{"".join(blocks)}</div>
+<p class="foot">快訊來自 Google 新聞 RSS、高雄旅遊網與市政新聞開放資料，每 2 小時自動更新。版塊底圖：Google Flow。</p>
+</div>
+</body>
+</html>"""
+
+
+def write_news_page(out_dir, ctx):
+    beta_dir = os.path.join(out_dir, BETA_DIR_NAME)
+    os.makedirs(beta_dir, exist_ok=True)
+    for *_, img, _ph, _tone in NEWS_SECTIONS:
+        src, dst = os.path.join(ASSET_DIR, img), os.path.join(beta_dir, img)
+        if os.path.exists(src) and not os.path.exists(dst):
+            shutil.copyfile(src, dst)
+    page = render_news_page(ctx)  # render first, so a failure leaves no half-written file
+    path = os.path.join(beta_dir, f'news-{ctx["cfg"]["id"]}.html')
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(page)
+    print(f"Generated {path} (beta news)")
     return path

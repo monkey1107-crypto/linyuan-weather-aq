@@ -1670,6 +1670,14 @@ function detectNearest() {{
         })
     except Exception as e:
         print(f"WARN: beta page for {cfg['id']} failed: {type(e).__name__}: {e}", file=sys.stderr)
+    try:
+        import beta_page
+        beta_page.write_news_page(OUT_DIR, {
+            "cfg": cfg, "districts": DISTRICTS, "build_time_str": build_time_str,
+            "news_ranked": rss_pipeline.sort_items_for_district(rss_items, cfg["id"]),
+        })
+    except Exception as e:
+        print(f"WARN: beta news page for {cfg['id']} failed: {type(e).__name__}: {e}", file=sys.stderr)
     return errors
 
 
