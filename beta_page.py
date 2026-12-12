@@ -278,7 +278,7 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
 
     for i, md in enumerate(labels):
         anchor = "start" if i == 0 else ("end" if i == n - 1 else "middle")
-        parts.append(f'<text x="{_x(i, n):.1f}" y="123" font-size="16" text-anchor="{anchor}">{_day_label(md, i, today_idx)}</text>')
+        parts.append(f'<text x="{_x(i, n):.1f}" y="122" font-size="12" text-anchor="{anchor}">{_day_label(md, i, today_idx)}</text>')
 
     now_txt = f'{s["fmt"].format(now_v).rstrip("°%")}' if now_v is not None else "-"
     aria = f'{s["name"]}：左邊是過去幾天，「今天」之後是預報'
