@@ -25,7 +25,7 @@ CSS = """
   --bg-image:url(bg.jpg);--blob-op:0.55;--b1:#93c5fd;--b2:#5eead4;--b3:#c4b5fd;--b4:#7dd3fc;
   --c-pm25:#c2410c;--c-temp:#b45309;--c-rh:#1d4ed8;--c-prev:#94a3b8;
   --band-good:#dcfce7;--band-mid:#fef3c7;--band-bad:#ffedd5;--band-humid:#dbeafe;
-  --ref:rgba(100,116,139,0.5);--dot-fill:#ffffff;--axis:#94a3b8;
+  --ref:rgba(100,116,139,0.5);--dot-fill:#ffffff;--halo:rgba(255,255,255,0.85);--axis:#94a3b8;
   --pill-up-bg:rgba(249,115,22,0.14);--pill-up:#c2410c;
   --pill-down-bg:rgba(34,197,94,0.16);--pill-down:#15803d;
   --pill-flat-bg:rgba(148,163,184,0.18);--pill-flat:#475569;
@@ -46,7 +46,7 @@ CSS = """
     --blob-op:0.45;--b1:#1d4ed8;--b2:#0f766e;--b3:#6d28d9;--b4:#0369a1;
     --c-pm25:#fb923c;--c-temp:#fbbf24;--c-rh:#60a5fa;--c-prev:#64748b;
     --band-good:rgba(34,197,94,0.12);--band-mid:rgba(234,179,8,0.13);--band-bad:rgba(249,115,22,0.14);--band-humid:rgba(59,130,246,0.16);
-    --ref:rgba(148,163,184,0.45);--dot-fill:#0b1220;--axis:#475569;
+    --ref:rgba(148,163,184,0.45);--dot-fill:#0b1220;--halo:rgba(11,18,32,0.85);--axis:#475569;
     --pill-up-bg:rgba(249,115,22,0.2);--pill-up:#fdba74;
     --pill-down-bg:rgba(34,197,94,0.18);--pill-down:#4ade80;
     --pill-flat-bg:rgba(148,163,184,0.18);--pill-flat:#cbd5e1;
@@ -97,7 +97,7 @@ body.show-prev .prevbtn{background:var(--pill-info-bg)}
 .row-v{font-size:22px;font-weight:800}
 .row-v small{font-size:12px;font-weight:600;color:var(--muted)}
 .row svg{width:100%;height:auto;display:block}
-.row text{fill:var(--muted)}
+.row text{fill:var(--muted);paint-order:stroke;stroke:var(--halo);stroke-width:5px;stroke-linejoin:round}
 .row text.strong{fill:var(--text);font-weight:700}
 .prev-line{display:none}
 body.show-prev .prev-line{display:inline}
@@ -233,16 +233,17 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
     lo, hi = s["lo"], s["hi"]
     n = len(labels)
     parts = []
+    labels_late = []  # band / reference labels, drawn after the lines so lines never cover them
     for b_lo, b_hi, var, txt in s["bands"]:
         y_top, y_bot = _y(b_hi, lo, hi), _y(b_lo, lo, hi)
         parts.append(f'<rect x="0" y="{y_top:.1f}" width="560" height="{y_bot - y_top:.1f}" style="fill:var({var})"/>')
         if txt:
-            parts.append(f'<text x="8" y="{y_top + 17:.1f}" font-size="17">{txt}</text>')
+            labels_late.append(f'<text x="8" y="{y_top + 17:.1f}" font-size="17">{txt}</text>')
     for r in s["refs"]:
         yr = _y(r, lo, hi)
         parts.append(f'<rect x="0" y="{yr - 0.75:.1f}" width="560" height="1.5" style="fill:var(--ref)"/>')
         if s.get("ref_labels"):
-            parts.append(f'<text x="8" y="{yr - 5:.1f}" font-size="17">{r:.0f}°</text>')
+            labels_late.append(f'<text x="8" y="{yr - 5:.1f}" font-size="17">{r:.0f}°</text>')
 
     now_x = _x(today_idx, n)
     parts.append(f'<line x1="{now_x:.1f}" y1="4" x2="{now_x:.1f}" y2="108" style="stroke:var(--axis)" stroke-dasharray="3 3"/>')
@@ -257,6 +258,8 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
     now_v = fc[today_idx] if today_idx < len(fc) and fc[today_idx] is not None else (obs[today_idx] if today_idx < len(obs) else None)
     if now_v is not None:
         parts.append(f'<circle cx="{now_x:.1f}" cy="{_y(now_v, lo, hi):.1f}" r="5" style="fill:{s["color"]}"/>')
+
+    parts.extend(labels_late)
 
     ahead = [(i, fc[i]) for i in range(today_idx, n) if i < len(fc) and fc[i] is not None]
 
