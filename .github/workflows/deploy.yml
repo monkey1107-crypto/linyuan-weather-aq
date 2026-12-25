@@ -74,6 +74,15 @@ jobs:
             data-cache-
             rss-cache-
 
+      # Separate step: changing the path list above would discard the existing 48h history once
+      - name: Restore Open-Meteo history cache
+        uses: actions/cache@v4
+        with:
+          path: openmeteo_cache.json
+          key: om-cache-${{ github.run_id }}
+          restore-keys: |
+            om-cache-
+
       - name: Generate dashboard HTML
         env:
           CWA_API_KEY: ${{ secrets.CWA_API_KEY }}

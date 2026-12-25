@@ -4,5 +4,4 @@ __pycache__/
 dist/
 rss_cache.json
 moenv_history.json
-
-
+openmeteo_cache.json

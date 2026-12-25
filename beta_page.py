@@ -8,6 +8,9 @@ import html as htmlmod
 import os
 import shutil
 
+import news_ui
+import rss_pipeline
+
 BETA_DIR_NAME = "beta"
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "beta_assets")
 
@@ -15,6 +18,7 @@ WIND_ALERT_MS = 2.0  # show the wind note when today differs from yesterday by >
 
 CSS = """
 :root{
+  --vs-bg:var(--btn);--vs-line:var(--btn-border);--vs-on:#2563eb;
   --bg:#dfe9f3;--text:#0f172a;--muted:#64748b;--link:#2563eb;
   --glass:rgba(255,255,255,0.55);--glass-border:rgba(255,255,255,0.75);
   --glass-shadow:inset 0 1px 0 rgba(255,255,255,0.95),inset 0 -10px 20px rgba(37,99,235,0.05),0 14px 34px rgba(15,23,42,0.10);
@@ -64,6 +68,9 @@ a{color:var(--link)}
 .topbar{position:sticky;top:0;z-index:5;background:var(--bar);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--bar-border);padding:8px 10px;margin:0 -12px 14px;display:flex;gap:6px;flex-wrap:wrap}
 .tab{display:inline-flex;align-items:center;min-height:36px;text-decoration:none;background:var(--btn);color:var(--text);border:1px solid var(--btn-border);border-radius:999px;padding:0 12px;font-size:13px;font-weight:600}
 .tab.on{background:var(--btn-on);border-color:var(--btn-on);color:#fff}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;flex:1 1 auto;min-width:0}
+.topbar{align-items:center}
+@media (max-width:760px){.tabs{flex:1 1 100%;order:2;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tab{flex:none}}
 .trial{font-size:12.5px;color:var(--muted);margin:0 4px 12px}
 .glass{position:relative;overflow:hidden;background:var(--glass);backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%);border:1px solid var(--glass-border);box-shadow:var(--glass-shadow);border-radius:30px;padding:22px 22px 44px;margin-bottom:20px}
 .emboss{background:var(--emboss);box-shadow:var(--emboss-shadow)}
@@ -115,6 +122,7 @@ button:active,a:active{transform:scale(0.97);animation:tapflash .35s ease-out}
 a.emboss:active{box-shadow:var(--emboss-press)}
 button:focus-visible,a:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 @media (prefers-reduced-motion: reduce){button:active,a:active{transform:none;animation:none}}
+""" + news_ui.SWITCH_CSS + """
 """
 
 WAVE = ('<svg class="wave" aria-hidden="true" viewBox="0 0 600 40" preserveAspectRatio="none">'
@@ -294,10 +302,16 @@ def trend_row(kind, labels, obs, fc, prev, today_idx):
 
 
 # ---------- page ----------
+TAB_JS = """(function () {
+  const on = document.querySelector(".tab.on");
+  if (on) on.parentElement.scrollLeft = on.offsetLeft - 60;
+})();"""
+
+
 def render_district_page(ctx):
     cfg = ctx["cfg"]
     tabs = "".join(
-        f'<a class="tab{" on" if d["id"] == cfg["id"] else ""}" href="{d["filename"]}">{htmlmod.escape(d["title"])}</a>'
+        f'<a class="tab{" on" if d["id"] == cfg["id"] else ""}" href="{d["filename"]}">{htmlmod.escape(d["title"][3:])}</a>'
         for d in ctx["districts"]
     )
     errs = ""
@@ -369,8 +383,8 @@ def render_district_page(ctx):
 <div class="bgimg" aria-hidden="true"></div>
 {BLOBS}
 <div class="wrap">
-<nav class="topbar" aria-label="切換地區">{tabs}</nav>
-<p class="trial">這是新版試用頁，資料和原版相同。<a href="{orig}">回原版頁面</a></p>
+<div class="topbar"><nav class="tabs" aria-label="切換地區">{tabs}</nav>{news_ui.version_switch("new", orig)}</div>
+<p class="trial">這是新版試用頁，資料和原版相同，可用上方按鈕隨時切換。</p>
 {errs}
 <div class="glass">
 <h1>{title} 空品與天氣溫濕度趨勢</h1>
@@ -396,6 +410,7 @@ function togglePrev(btn){{
   var on = document.body.classList.toggle('show-prev');
   btn.textContent = on ? '隱藏去年同期' : '顯示去年同期';
 }}
+{TAB_JS}
 </script>
 </body>
 </html>"""
@@ -422,9 +437,10 @@ def write_district_page(out_dir, ctx):
 # ---------------------------------------------------------------------------
 
 NEWS_SHOW = 5          # items shown before "看更多"
-NEWS_CAP = 15          # items per section at most
+NEWS_CAP = 15          # fresh items per section at most
+NEWS_OLD_CAP = 10      # older items per section, inside the fold
 NEWS_ALERT_KW = ("停水", "停電", "管制", "異味", "空品")
-DISTRICT_LABELS = [("linyuan", "林園"), ("xiaogang", "小港"), ("daliao", "大寮"), ("donggang", "東港")]
+DISTRICT_LABELS = rss_pipeline.DISTRICT_LABELS
 
 NEWS_SECTIONS = [
     # key, title, subtitle, image, placeholder colour, badge tone
@@ -463,6 +479,11 @@ NEWS_CSS = """
   .nhero{filter:brightness(0.82)}
 }
 .nempty{font-size:13px;color:var(--muted);padding:14px 0 4px;margin:0}
+details.fold{border-top:1px solid var(--divider);margin-top:10px}
+details.fold>summary{cursor:pointer;padding:12px 0;font-size:13px;font-weight:700;color:var(--muted)}
+.nitem.is-read{opacity:.6}
+.ntools{display:flex;gap:8px;flex-wrap:wrap;margin:0 4px 14px}
+[hidden]{display:none!important}
 details.more>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;min-height:40px;margin-top:12px;padding:0 18px;border-radius:999px;font-size:13px;font-weight:700;color:var(--link)}
 details.more>summary::-webkit-details-marker{display:none}
 details.more[open]>summary{margin-bottom:4px}
@@ -472,15 +493,6 @@ details.more>summary:active{transform:scale(0.97)}
 
 def _hx(v):
     return htmlmod.escape(str(v)) if v is not None else ""
-
-
-def _news_is_local(it, district_id):
-    tags = it.get("district_tags", [])
-    if district_id in tags:
-        return True
-    if district_id == "donggang":
-        return any(t in tags for t in ("linyuan", "daliao", "xiaogang"))
-    return any(t in tags for t in ("linyuan", "xiaogang", "daliao", "donggang", "nearby")) and "city_major" not in tags
 
 
 def _news_is_alert(it):
@@ -496,7 +508,7 @@ def split_news(ranked, district_id):
     for it in ranked:
         cat = it.get("category", "notice")
         alert = _news_is_alert(it)
-        if _news_is_local(it, district_id):
+        if rss_pipeline.is_local_item(it, district_id):
             out["local"].append(it)
         if cat == "event":
             out["event"].append(it)
@@ -504,14 +516,15 @@ def split_news(ranked, district_id):
             out["alert"].append(it)
         elif cat in ("notice", "traffic"):
             out["civic"].append(it)
-    # same fallback as the original page: keep 在地優先 at 5+ items when there is news at all
-    if len(out["local"]) < 5:
-        for it in ranked:
-            if it not in out["local"]:
-                out["local"].append(it)
-            if len(out["local"]) >= 5:
-                break
-    return {k: v[:NEWS_CAP] for k, v in out.items()}
+    result = {}
+    for key, items in out.items():
+        fresh = [it for it in items if not it.get("is_old")]
+        if key == "local":  # same fallback as the original page: at least 5 fresh items when there are any
+            extra = [it for it in ranked if not it.get("is_old") and not rss_pipeline.is_local_item(it, district_id)]
+            fresh += extra[:max(0, 5 - len(fresh))]
+        old = [it for it in items if it.get("is_old")]
+        result[key] = (rss_pipeline.spread_media(fresh)[:NEWS_CAP], old[:NEWS_OLD_CAP])
+    return result
 
 
 def _news_badge(it, district_id):
@@ -541,11 +554,47 @@ def _news_item(it, district_id):
         link = "#"
     media = it.get("media_name") or it.get("source_name") or ""
     pub = (it.get("published_at") or "")[:16].replace("T", " ")
+    if it.get("end_at"):
+        pub = f'活動至 {it["end_at"][:10]}'
     when = " · ".join(x for x in (_hx(media), _hx(pub)) if x)
     loc = f'<span>📍{_hx(it["location"])}</span>' if it.get("location") else ""
-    return (f'<a class="nitem" href="{_hx(link)}" target="_blank" rel="noopener noreferrer">'
+    return (f'<a class="nitem" data-k="{it.get("read_key", "")}" href="{_hx(link)}" target="_blank" rel="noopener noreferrer">'
             f'<div class="nmeta">{_news_badge(it, district_id)}{loc}<span class="when">{when}</span></div>'
             f'<div class="ntitle">{_hx(it.get("title", ""))}</div></a>')
+
+
+NEWS_JS = """
+const SHOW = %d;
+const SECTIONS = Array.from(document.querySelectorAll(".nbody")).map(b => ({
+  box: b,
+  fresh: Array.from(b.querySelectorAll(".nfresh .nitem, .nmore .nitem")),
+  old: Array.from(b.querySelectorAll(".nold .nitem"))
+}));
+function fill(details, els) {
+  details.hidden = !els.length;
+  details.querySelector("summary span").textContent = els.length;
+  details.querySelector("div").replaceChildren(...els);
+}
+function drawNews() {
+  SECTIONS.forEach(s => {
+    const seen = el => NewsRead.has(el.dataset.k);
+    s.fresh.concat(s.old).forEach(el => el.classList.toggle("is-read", seen(el)));
+    const fresh = s.fresh.filter(el => !seen(el));
+    s.box.querySelector(".nfresh").replaceChildren(...fresh.slice(0, SHOW));
+    s.box.querySelector(".nempty").hidden = fresh.length > 0;
+    fill(s.box.querySelector(".nmore"), fresh.slice(SHOW));
+    fill(s.box.querySelector(".nold"), s.old.filter(el => !seen(el)));
+    fill(s.box.querySelector(".nread"), s.fresh.concat(s.old).filter(seen));
+  });
+  document.getElementById("clearRead").hidden = !NewsRead.size();
+}
+function markAllRead() {
+  NewsRead.add(SECTIONS.flatMap(s => s.fresh).map(el => el.dataset.k));
+  drawNews();
+}
+drawNews();
+NewsRead.watch(".nitem");
+""" % NEWS_SHOW
 
 
 def render_news_page(ctx):
@@ -554,27 +603,30 @@ def render_news_page(ctx):
     title = _hx(cfg["title"])
     sections = split_news(ctx.get("news_ranked") or [], district_id)
     tabs = "".join(
-        f'<a class="tab{" on" if d["id"] == district_id else ""}" href="news-{d["id"]}.html">{_hx(d["title"])}</a>'
+        f'<a class="tab{" on" if d["id"] == district_id else ""}" href="news-{d["id"]}.html">{_hx(d["title"][3:])}</a>'
         for d in ctx["districts"]
     )
     blocks = []
     for key, name, sub, img, ph, _tone in NEWS_SECTIONS:
-        items = sections[key]
-        if items:
-            first = "".join(_news_item(it, district_id) for it in items[:NEWS_SHOW])
-            rest = items[NEWS_SHOW:]
-            more = (f'<details class="more"><summary class="emboss">看更多{name}（{len(rest)} 則）</summary>'
-                    f'{"".join(_news_item(it, district_id) for it in rest)}</details>') if rest else ""
-            body = first + more
-        else:
-            body = '<p class="nempty">目前沒有這一類的快訊。</p>'
+        fresh, old = sections[key]
+        rest = fresh[NEWS_SHOW:]
+        # Without JavaScript this still reads well: fresh items, 看更多, then the 較舊 fold.
+        body = (
+            f'<div class="nfresh">{"".join(_news_item(it, district_id) for it in fresh[:NEWS_SHOW])}</div>'
+            f'<p class="nempty"{" hidden" if fresh else ""}>近 {rss_pipeline.FRESH_DAYS} 天沒有{"還沒看過的" if fresh else "這一類的"}快訊。</p>'
+            f'<details class="more nmore"{"" if rest else " hidden"}><summary class="emboss">看更多{name}（<span>{len(rest)}</span> 則）</summary>'
+            f'<div>{"".join(_news_item(it, district_id) for it in rest)}</div></details>'
+            f'<details class="fold nold"{"" if old else " hidden"}><summary>較舊（<span>{len(old)}</span> 則，超過 {rss_pipeline.FRESH_DAYS} 天）</summary>'
+            f'<div>{"".join(_news_item(it, district_id) for it in old)}</div></details>'
+            f'<details class="fold nread" hidden><summary>已看過（<span>0</span> 則）</summary><div></div></details>'
+        )
         blocks.append(
             f'<section class="glass nsec" aria-labelledby="h-{key}">'
             f'<div class="nhero" style="background-color:{ph};background-image:url({img})">'
             f'<div class="lab"><h2 id="h-{key}">{name}</h2><div>{sub}</div></div></div>'
             f'<div class="nbody">{body}</div>{WAVE}</section>'
         )
-    has_any = any(sections.values())
+    has_any = any(f or o for f, o in sections.values())
     note = "" if has_any else '<p class="errnote">目前暫無快訊資料，下次更新時會再抓一次。</p>'
     back = cfg["filename"]
     return f"""<!DOCTYPE html>
@@ -591,15 +643,17 @@ def render_news_page(ctx):
 <div class="bgimg" aria-hidden="true"></div>
 {BLOBS}
 <div class="wrap">
-<nav class="topbar" aria-label="切換地區">{tabs}</nav>
+<div class="topbar"><nav class="tabs" aria-label="切換地區">{tabs}</nav>{news_ui.version_switch("new", "../" + cfg["filename"] + "#rssList")}</div>
 <div class="glass backbar" style="padding-bottom:6px"><a href="{back}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>回到{title}空品與天氣</a>
 <span>頁面更新：{_hx(ctx.get("build_time_str", ""))}・標題連回原文</span></div>
 <h1 style="margin:0 4px 4px">{title} 在地活動與民生快訊</h1>
-<p class="trial">依內容分成四個版塊，同一則可能出現在不同版塊。這是新版試用頁，<a href="../{cfg["filename"]}#rssList">原版快訊在這裡</a>。</p>
+<p class="trial">依內容分成四個版塊，同一則可能出現在不同版塊。超過 {rss_pipeline.FRESH_DAYS} 天的收在「較舊」，點開過的下次會收進「已看過」（只記在你的瀏覽器）。</p>
+<div class="ntools"><button class="prevbtn" type="button" onclick="markAllRead()">全部標為已看</button><button class="prevbtn" type="button" id="clearRead" onclick="NewsRead.clear();drawNews()" hidden>清除已看紀錄</button></div>
 {note}
 <div class="ngrid">{"".join(blocks)}</div>
-<p class="foot">快訊來自 Google 新聞 RSS、高雄旅遊網與市政新聞開放資料，每 2 小時自動更新。版塊底圖：Google Flow。</p>
+<p class="foot">快訊來自 Google 新聞 RSS、中央社等媒體公開 RSS、高雄旅遊網與市政新聞開放資料，每 2 小時自動更新。版塊底圖：Google Flow。</p>
 </div>
+<script>{news_ui.READ_JS}{NEWS_JS}{TAB_JS}</script>
 </body>
 </html>"""
 

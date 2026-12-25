@@ -10,11 +10,13 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+import news_ui
 import rss_pipeline
 
 TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(BASE_DIR, "dist")
+OM_CACHE_FILE = os.path.join(BASE_DIR, "openmeteo_cache.json")
 MOENV_HIST_FILE = os.path.join(BASE_DIR, "moenv_history.json")
 
 # Coordinates are official public MOENV monitoring station coordinates (or CWA township center where no station exists).
@@ -44,6 +46,47 @@ DISTRICTS = [
         "coord_label": "環境部官方「小港」測站公開座標",
         "lat": 22.565832,
         "lon": 120.33774,
+    },
+    {
+        "id": "qianzhen",
+        "filename": "qianzhen.html",
+        "title": "高雄市前鎮區",
+        "cwa_town": "前鎮區",
+        "cwa_dataset": "F-D0047-065",
+        "moenv_station": "前鎮",
+        "moenv_note": "",
+        "station_badge": "前鎮",
+        "coord_label": "環境部官方「前鎮」測站公開座標",
+        "lat": 22.605386,
+        "lon": 120.307564,
+    },
+    {
+        "id": "fengshan",
+        "filename": "fengshan.html",
+        "title": "高雄市鳳山區",
+        "cwa_town": "鳳山區",
+        "cwa_dataset": "F-D0047-065",
+        "moenv_station": "鳳山",
+        "moenv_note": "（鳳山站屬交通測站，設在路邊，數值會受車流影響）",
+        "station_badge": "鳳山（交通測站）",
+        "coord_label": "環境部官方「鳳山」測站公開座標",
+        "lat": 22.627392,
+        "lon": 120.358083,
+    },
+    {
+        # No MOENV station in 鳥松. 鳳山 is slightly closer (3.7 km vs 4.6 km) but is a roadside
+        # traffic station, so the general station 仁武 is used as the reference instead.
+        "id": "niaosong",
+        "filename": "niaosong.html",
+        "title": "高雄市鳥松區",
+        "cwa_town": "鳥松區",
+        "cwa_dataset": "F-D0047-065",
+        "moenv_station": "仁武",
+        "moenv_note": "（無鳥松站，採鄰近仁武一般測站參考）",
+        "station_badge": "仁武（代用）",
+        "coord_label": "高雄市鳥松區公開座標",
+        "lat": 22.659919,
+        "lon": 120.364579,
     },
     {
         "id": "daliao",
@@ -125,7 +168,7 @@ def update_moenv_history(moenv_all, now_dt):
     cutoff_ts = (now_dt - timedelta(hours=48)).timestamp()
     cur_ts = now_dt.timestamp()
     for st, rec in (moenv_all or {}).items():
-        if st not in ("林園", "小港", "大寮"):
+        if st not in {d["moenv_station"] for d in DISTRICTS}:
             continue
         snaps = [s for s in hist.get(st, []) if s.get("ts", 0) >= cutoff_ts]
         # Avoid duplicate entries within 45 mins
@@ -295,6 +338,36 @@ def fetch_aq_daily(lat, lon, start_date, end_date):
             "o3_max": round(max(v["o3"]), 1) if v["o3"] else None,
         }
     return out
+
+
+def load_om_cache():
+    try:
+        with open(OM_CACHE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def cached_daily(cache, key, fetch, cfg, start_date, end_date, today):
+    """Two years of daily history without refetching it every run (Open-Meteo has a daily quota).
+
+    Days older than 10 days no longer change, so they come from the cache; only the rest is fetched.
+    Returns (data, error); on an error the cached days are still used.
+    """
+    settled = (today - timedelta(days=10)).isoformat()
+    slot = f"{key}:{cfg['lat']},{cfg['lon']}"
+    entry = cache.get(slot) or {}
+    known = entry.get("days", {}) if entry.get("start") == start_date else {}
+    begin = min((datetime.fromisoformat(max(known)).date() + timedelta(days=1)).isoformat(), settled) if known else start_date
+    try:
+        fresh = fetch(cfg["lat"], cfg["lon"], begin, end_date)
+    except Exception as e:
+        return dict(known), e
+    merged = {**known, **fresh}
+    cache[slot] = {"start": start_date, "days": {
+        d: v for d, v in merged.items() if d < settled and any(x is not None for x in v.values())}}
+    return merged, None
 
 
 def avg(vals):
@@ -598,7 +671,7 @@ def build_rss_html(rss_items, district_id):
 
     def badge_for(it):
         tags = it.get("district_tags", [])
-        labels_map = [("linyuan", "林園"), ("xiaogang", "小港"), ("daliao", "大寮"), ("donggang", "東港")]
+        labels_map = rss_pipeline.DISTRICT_LABELS
         if district_id in tags:
             lbl = dict(labels_map).get(district_id, district_id)
             b = f'<span class="rtag rtag-core">{lbl}</span>'
@@ -614,35 +687,17 @@ def build_rss_html(rss_items, district_id):
             b += f'<span class="rtag rtag-alert">{htmlmod.escape(it["priority_tag"])}</span>'
         return b
 
-    def is_local_item(it):
-        tags = it.get("district_tags", [])
-        if district_id in tags:
-            return True
-        if district_id == "donggang":
-            return any(t in tags for t in ("linyuan", "daliao", "xiaogang"))
-        return any(t in tags for t in ("linyuan", "xiaogang", "daliao", "donggang", "nearby")) and "city_major" not in tags
-
-    # Pre-split: local-priority items first, keeping city_major for event/all tabs
-    local_pool = [it for it in ranked if is_local_item(it)]
-    if len(local_pool) < 5:
-        for it in ranked:
-            if it not in local_pool:
-                local_pool.append(it)
-            if len(local_pool) >= 5:
-                break
-    local_ids = {id(it) for it in local_pool}
+    # Local items first, topped up with other fresh ones so the default tab is never nearly empty
+    fresh = rss_pipeline.spread_media([it for it in ranked if not it.get("is_old")])
+    old = [it for it in ranked if it.get("is_old")]
+    local_fresh = [it for it in fresh if rss_pipeline.is_local_item(it, district_id)]
+    others = [it for it in fresh if not rss_pipeline.is_local_item(it, district_id)]
+    local_fresh += others[:max(0, 5 - len(local_fresh))]
+    local_ids = {id(it) for it in local_fresh} | {id(it) for it in old if rss_pipeline.is_local_item(it, district_id)}
+    in_local = {id(it) for it in local_fresh[:20]}
+    display_items = local_fresh[:20] + [it for it in fresh if id(it) not in in_local][:30] + old[:30]
 
     rows = []
-    # Cap at top 45 ranked items (ensuring both local_pool and top city_major events are included)
-    seen = set()
-    display_items = []
-    for it in local_pool[:20] + ranked:
-        if id(it) not in seen:
-            seen.add(id(it))
-            display_items.append(it)
-        if len(display_items) >= 45:
-            break
-
     for idx, it in enumerate(display_items):
         cat = it.get("category", "notice")
         is_life = "1" if (cat in ("notice", "traffic") or it.get("priority_tag") == "民生提醒") else "0"
@@ -651,10 +706,13 @@ def build_rss_html(rss_items, district_id):
         link_esc = htmlmod.escape(it.get("link", "#"))
         media_esc = htmlmod.escape(it.get("media_name") or it.get("source_name") or "")
         pub_s = (it.get("published_at") or "")[:16].replace("T", " ")
+        if it.get("end_at"):
+            pub_s = f'活動至 {it["end_at"][:10]}'
         loc_s = f' · 📍{htmlmod.escape(it["location"])}' if it.get("location") else ""
         cat_lbl = "活動" if cat == "event" else ("交通" if cat == "traffic" else "民生")
         rows.append(
             f'<a class="rss-item" data-idx="{idx}" data-cat="{cat}" data-life="{is_life}" data-local="{is_local}" '
+            f'data-old="{1 if it.get("is_old") else 0}" data-k="{it.get("read_key", "")}" '
             f'href="{link_esc}" target="_blank" rel="noopener noreferrer">'
             f'<div class="rss-top">{badge_for(it)}<span class="rtag rtag-cat">{cat_lbl}</span>'
             f'<span class="rss-meta">{media_esc} · {pub_s}{loc_s}</span></div>'
@@ -664,7 +722,8 @@ def build_rss_html(rss_items, district_id):
 
     return (
         '<div class="card">'
-        '<h2>📍 在地活動與民生快訊</h2>'
+        '<div class="rss-head"><h2>📍 在地活動與民生快訊</h2>'
+        f'<a class="rss-newlink" href="beta/news-{district_id}.html">看新版快訊頁 →</a></div>'
         '<div class="rss-tabs">'
         '<button class="rtab active" onclick="filterRss(\'local\', this)">📍 在地優先</button>'
         '<button class="rtab" onclick="filterRss(\'event\', this)">🎉 活動市集</button>'
@@ -672,11 +731,16 @@ def build_rss_html(rss_items, district_id):
         '<button class="rtab" onclick="filterRss(\'all\', this)">全部</button>'
         '</div>'
         f'<div class="rss-list" id="rssList">{"".join(rows)}</div>'
+        f'<p class="sub" id="rssEmpty" hidden>近 {rss_pipeline.FRESH_DAYS} 天沒有還沒看過的快訊。</p>'
+        f'<details class="rss-fold" id="oldBox" hidden><summary>較舊的快訊（<span></span> 則，超過 {rss_pipeline.FRESH_DAYS} 天）</summary><div class="rss-list"></div></details>'
+        '<details class="rss-fold" id="readBox" hidden><summary>已看過（<span></span> 則）</summary><div class="rss-list"></div></details>'
+        '<div class="rss-tools"><button class="rtab" type="button" onclick="markAllRead()">全部標為已看</button>'
+        '<button class="rtab" type="button" id="clearRead" onclick="clearRead()">清除已看紀錄</button></div>'
         '</div>'
     )
 
 
-def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
+def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt, om_cache):
     today = now_dt.date()
     yday = today - timedelta(days=1)
     cur_yr = today.year
@@ -699,10 +763,8 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
         cwa_72h, today_wx, today_pop = [], "多雲", None
         errors.append(f"中央氣象署（CWA）72h 預報抓取失敗：{type(e).__name__}")
 
-    try:
-        wx_all = fetch_weather_daily(cfg["lat"], cfg["lon"], f"{prev_yr}-01-01", yday_s)
-    except Exception as e:
-        wx_all = {}
+    wx_all, e = cached_daily(om_cache, "wx", fetch_weather_daily, cfg, f"{prev_yr}-01-01", yday_s, today)
+    if e:
         errors.append(f"Open-Meteo 歷史天氣抓取失敗：{type(e).__name__}")
     time.sleep(0.3)
 
@@ -713,10 +775,8 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
         errors.append(f"Open-Meteo 近期預報抓取失敗：{type(e).__name__}")
     time.sleep(0.3)
 
-    try:
-        aq_all = fetch_aq_daily(cfg["lat"], cfg["lon"], f"{prev_yr}-01-01", fc_end_s)
-    except Exception as e:
-        aq_all = {}
+    aq_all, e = cached_daily(om_cache, "aq", fetch_aq_daily, cfg, f"{prev_yr}-01-01", fc_end_s, today)
+    if e:
         errors.append(f"Open-Meteo / CAMS 空品資料抓取失敗：{type(e).__name__}")
     time.sleep(0.3)
 
@@ -911,8 +971,11 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     nav_links = []
     for d in DISTRICTS:
         active = "active" if d["id"] == cfg["id"] else ""
-        nav_links.append(f'<a class="nav-pill {active}" href="{d["filename"]}">📍 {d["title"]}</a>')
+        nav_links.append(f'<a class="nav-pill {active}" href="{d["filename"]}">📍 {d["title"][3:]}</a>')
     nav_html = "\n      ".join(nav_links)
+    switch_html = news_ui.version_switch("old", f'beta/{cfg["filename"]}')
+    geo_targets = json.dumps([{"id": d["id"], "title": d["title"][3:], "file": d["filename"], "lat": d["lat"], "lon": d["lon"]}
+                              for d in DISTRICTS], ensure_ascii=False)
 
     err_banner = ""
     if errors:
@@ -931,6 +994,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
 <title>{cfg['title']} {prev_yr} vs {cur_yr} 空品與天氣溫濕度趨勢</title>
 <style>
   :root {{
+    --vs-bg: var(--card); --vs-line: var(--border); --vs-on: #2563eb;
     --bg: #f1f5f9;
     --sticky-bg: rgba(241, 245, 249, 0.88);
     --card: #ffffff;
@@ -1299,6 +1363,13 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   th {{ background: var(--th-bg); color: var(--th-text); }}
   tr:nth-child(even) {{ background: var(--row-alt); }}
   .chart-scroll {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+  {news_ui.SWITCH_CSS}
+  .rss-head {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }}
+  .rss-newlink {{ font-size: 13px; font-weight: 700; color: var(--live-border); }}
+  .rss-fold {{ margin-top: 10px; border-top: 1px solid var(--border); }}
+  .rss-fold > summary {{ cursor: pointer; padding: 11px 2px; font-size: 13px; font-weight: 700; color: var(--muted); }}
+  .rss-tools {{ display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }}
+  .rss-item.is-read {{ opacity: 0.62; }}
   .rss-tabs {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }}
   .rtab {{
     background: var(--kpi-bg);
@@ -1315,6 +1386,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
     color: #fff;
     border-color: var(--live-border);
   }}
+  #rssList {{ scroll-margin-top: 110px; }}
   .rss-list {{ display: flex; flex-direction: column; gap: 8px; }}
   .rss-item {{
     display: block;
@@ -1363,7 +1435,8 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
   <div class="nav-group">
     {nav_html}
   </div>
-  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    {switch_html}
     <button class="theme-btn" id="geoBtn" onclick="detectNearest()">📍 定位切換</button>
     <button class="theme-btn" id="themeBtn" onclick="cycleTheme()">🌓 主題：自動</button>
   </div>
@@ -1542,7 +1615,7 @@ def build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt):
       • 氣象預報（<code>{cfg.get('cwa_dataset','F-D0047-065')}</code>）：資料取自 <b>交通部中央氣象署（CWA）開放資料</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
       • 測站實測（<code>aqx_p_432</code>）：資料取自 <b>環境部（MOENV）環境資料開放平臺</b>，依 <a href="https://data.gov.tw/license" target="_blank" rel="noopener noreferrer">政府資料開放授權條款第 1 版</a> 授權使用。<br>
       • 歷史氣候與空品模式估算：資料取自 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>（依 <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a> 授權）；其中空氣品質歷史與預報資料源自 <b>歐盟 Copernicus 大氣監測服務（CAMS）</b> 全球模式。<br>
-      • 在地活動與民生快訊：{"整合 <b>Google 新聞 RSS</b>（屏東東港、大鵬灣與鄰近高屏生活圈之在地活動與民生快訊，僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）。" if cfg["id"] == "donggang" else "整合 <b>Google 新聞 RSS</b>（僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）、<b>高雄旅遊網開放資料</b>（<code>EventNgisXML</code>）及 <b>高雄市政府市政新聞開放資料</b>（依 <a href=\"https://data.gov.tw/license\" target=\"_blank\" rel=\"noopener noreferrer\">政府資料開放授權條款第 1 版</a> 授權使用）。"}
+      • 在地活動與民生快訊：{"整合 <b>Google 新聞 RSS</b> 與各媒體公開 RSS（屏東東港、大鵬灣與鄰近高屏生活圈之在地活動與民生快訊，僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）。" if cfg["id"] == "donggang" else "整合 <b>Google 新聞 RSS</b>、<b>中央社、自由時報、ETtoday、Newtalk、中華日報、台灣線報、焦點傳媒</b>公開 RSS（僅顯示清洗後標題並連回原文，著作權屬各原發布媒體）、<b>高雄旅遊網開放資料</b>（<code>EventNgisXML</code>）及 <b>高雄市政府市政新聞開放資料</b>（依 <a href=\"https://data.gov.tw/license\" target=\"_blank\" rel=\"noopener noreferrer\">政府資料開放授權條款第 1 版</a> 授權使用）。"}
     </div>
   </div>
 </details>
@@ -1565,25 +1638,48 @@ function cycleTheme() {{
 applyTheme(localStorage.getItem("themeMode") || "auto");
 document.querySelectorAll(".chart-scroll").forEach(el => {{ el.scrollLeft = el.scrollWidth; }});
 
-function filterRss(mode, btn) {{
-  document.querySelectorAll(".rtab").forEach(b => b.classList.remove("active"));
-  if (btn) btn.classList.add("active");
-  const items = Array.from(document.querySelectorAll("#rssList .rss-item"));
-  let shown = 0;
-  items.forEach(el => {{
-    const cat = el.getAttribute("data-cat");
-    const isLife = el.getAttribute("data-life") === "1";
-    const isLocal = el.getAttribute("data-local") === "1";
-    let match = false;
-    if (mode === "local") match = isLocal && shown < 10;
-    else if (mode === "event") match = (cat === "event") && shown < 12;
-    else if (mode === "notice") match = isLife && shown < 12;
-    else match = shown < 25;
-    if (match) {{ el.style.display = "block"; shown++; }}
-    else {{ el.style.display = "none"; }}
+{news_ui.READ_JS}
+let rssMode = "local";
+const RSS_ALL = Array.from(document.querySelectorAll("#rssList .rss-item"));
+const RSS_CAP = {{ local: 10, event: 12, notice: 12, all: 25 }};
+function drawRss() {{
+  const list = document.getElementById("rssList");
+  if (!list) return;
+  const oldBox = document.getElementById("oldBox"), readBox = document.getElementById("readBox");
+  const groups = {{ fresh: [], old: [], read: [] }};
+  RSS_ALL.forEach(el => {{
+    const d = el.dataset;
+    const match = rssMode === "all" || (rssMode === "local" && d.local === "1")
+      || (rssMode === "event" && d.cat === "event") || (rssMode === "notice" && d.life === "1");
+    const seen = NewsRead.has(d.k);
+    el.classList.toggle("is-read", seen);
+    if (match) groups[seen ? "read" : (d.old === "1" ? "old" : "fresh")].push(el);
   }});
+  groups.fresh = groups.fresh.slice(0, RSS_CAP[rssMode]);
+  list.replaceChildren(...groups.fresh);
+  document.getElementById("rssEmpty").hidden = groups.fresh.length > 0;
+  [[oldBox, groups.old], [readBox, groups.read]].forEach(([box, els]) => {{
+    box.hidden = !els.length;
+    box.querySelector("summary span").textContent = els.length;
+    box.querySelector(".rss-list").replaceChildren(...els);
+  }});
+  document.getElementById("clearRead").hidden = !NewsRead.size();
 }}
-filterRss("local", document.querySelector(".rtab.active"));
+function filterRss(mode, btn) {{
+  document.querySelectorAll(".rss-tabs .rtab").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  rssMode = mode;
+  drawRss();
+}}
+function markAllRead() {{
+  NewsRead.add(Array.from(document.querySelectorAll("#rssList .rss-item")).map(el => el.dataset.k));
+  drawRss();
+}}
+function clearRead() {{ NewsRead.clear(); drawRss(); }}
+drawRss();
+NewsRead.watch(".rss-item");
+const navOn = document.querySelector(".nav-pill.active");
+if (navOn) navOn.parentElement.scrollLeft = navOn.offsetLeft - 60;
 
 (function checkStale() {{
   const buildMs = {build_ts_ms};
@@ -1608,12 +1704,7 @@ function detectNearest() {{
     pos => {{
       const lat = pos.coords.latitude;
       const lon = pos.coords.longitude;
-      const targets = [
-        {{ id: "linyuan", title: "林園區", file: "index.html", lat: 22.4795, lon: 120.41175 }},
-        {{ id: "xiaogang", title: "小港區", file: "xiaogang.html", lat: 22.565832, lon: 120.33774 }},
-        {{ id: "daliao", title: "大寮區", file: "daliao.html", lat: 22.564137, lon: 120.42531 }},
-        {{ id: "donggang", title: "東港鎮", file: "donggang.html", lat: 22.468431, lon: 120.446219 }}
-      ];
+      const targets = {geo_targets};
       let best = targets[0], bestD = Infinity;
       targets.forEach(t => {{
         const dLat = (lat - t.lat);
@@ -1670,6 +1761,8 @@ function detectNearest() {{
         })
     except Exception as e:
         print(f"WARN: beta page for {cfg['id']} failed: {type(e).__name__}: {e}", file=sys.stderr)
+        with open(out_path, "w", encoding="utf-8") as f:  # no new-version page this time: do not link to a 404
+            f.write(html.replace(switch_html, ""))
     try:
         import beta_page
         beta_page.write_news_page(OUT_DIR, {
@@ -1704,9 +1797,15 @@ def main():
         print(f"WARN: RSS pipeline failed: {type(e).__name__}", file=sys.stderr)
 
     all_errors = []
+    om_cache = load_om_cache()
     for cfg in DISTRICTS:
-        errs = build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt)
+        errs = build_district_page(cfg, moenv_all, moenv_hist, rss_items, now_dt, om_cache)
         all_errors.extend(errs)
+    try:
+        with open(OM_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(om_cache, f, ensure_ascii=False)
+    except OSError as e:
+        print(f"WARN: failed to save openmeteo_cache.json: {e}", file=sys.stderr)
 
     # Only fail the workflow if all major sources failed on every district
     if not moenv_ok and len(all_errors) >= len(DISTRICTS) * 3:

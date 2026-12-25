@@ -1,5 +1,6 @@
 """RSS & OpenData local events/life notice pipeline for Linyuan & Xiaogang."""
 import email.utils
+import hashlib
 import html as htmlmod
 import json
 import os
@@ -14,6 +15,23 @@ TZ = timezone(timedelta(hours=8))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CACHE_FILE = os.path.join(BASE_DIR, "rss_cache.json")
 FEED_TIMEOUT = 7
+FRESH_DAYS = 3        # news older than this is folded under 「較舊」 on the pages
+MAX_PER_MEDIA = 2     # per section: further items from the same outlet move behind other outlets
+
+
+def _gnews(query):
+    return ("https://news.google.com/rss/search?q=" + urllib.parse.quote(query)
+            + "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant")
+
+
+def _media(fid, name, url):
+    """An outlet's own nationwide feed: keep only titles naming our area, and keep them for 7 days.
+
+    These feeds list only the newest 10-100 items, so what we already collected is merged from the cache.
+    """
+    return {"id": fid, "name": name, "category": "notice", "type": "rss", "is_gnews": False,
+            "is_official": False, "is_media": True, "max_age_days": 7, "url": url}
+
 
 # Reserved for future Facebook Page RSS feeds (e.g. generated via RSS.app)
 CUSTOM_FB_RSS = []
@@ -87,6 +105,46 @@ RSS_FEEDS = [
         ),
     },
     {
+        "id": "gnews_new_districts",
+        "name": "鳳山前鎮鳥松快訊",
+        "category": "notice",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "max_age_days": 14,
+        "url": _gnews("高雄 (鳳山 OR 前鎮 OR 鳥松 OR 澄清湖 OR 衛武營) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案 when:14d"),
+    },
+    {
+        "id": "gnews_south_recent",
+        "name": "南高雄近日快訊",
+        "category": "notice",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "max_age_days": 7,
+        "url": _gnews("高雄 (林園 OR 小港 OR 大寮) -車禍 -酒駕 -詐騙 -房價 -預售屋 -建案 when:4d"),
+    },
+    {
+        "id": "gnews_city_alerts",
+        "name": "高雄民生警報",
+        "category": "notice",
+        "type": "rss",
+        "is_gnews": True,
+        "is_official": False,
+        "max_age_days": 7,
+        "url": _gnews("高雄 (停水 OR 停電 OR 交通管制 OR 空品) -車禍 -酒駕 -詐騙 when:4d"),
+    },
+    _media("cna_local", "中央社", "https://feeds.feedburner.com/rsscna/local"),
+    _media("cna_life", "中央社", "https://feeds.feedburner.com/rsscna/lifehealth"),
+    _media("ltn_all", "自由時報", "https://news.ltn.com.tw/rss/all.xml"),
+    _media("ettoday_local", "ETtoday新聞雲", "https://feeds.feedburner.com/ettoday/local"),
+    _media("ettoday_travel", "ETtoday新聞雲", "https://feeds.feedburner.com/ettoday/travel"),
+    _media("newtalk_local", "Newtalk新聞", "https://newtalk.tw/rss/category/14"),
+    _media("newtalk_life", "Newtalk新聞", "https://newtalk.tw/rss/category/5"),
+    _media("cdns", "中華日報", "https://www.cdns.com.tw/rss"),
+    _media("taiwanreports", "台灣線報", "https://taiwanreports.com/feed"),
+    _media("focusnews", "焦點傳媒", "https://focusnews.com.tw/feed/"),
+    {
         "id": "khh_travel_events",
         "name": "高雄旅遊網",
         "category": "event",
@@ -119,7 +177,8 @@ BLACKLIST = {
         "跟騷", "家暴", "起訴", "判刑", "收押", "羈押", "警匪", "逮捕",
         "落網", "移送", "法辦", "兇嫌", "嫌犯", "命案", "棄屍",
         "交保", "賄選", "揚言", "遭判", "累犯", "檢舉", "炸彈",
-        "刑警", "手銬", "反詐",
+        "刑警", "手銬", "反詐", "續押", "聲押", "槍殺", "遺體", "奪命", "不治", "劫獄",
+        "失蹤", "落海", "死亡", "遭砍", "弊案",
     ],
     "real_estate_and_ads": [
         "房價", "預售屋", "建案", "實價登錄", "重劃區", "每坪", "單坪",
@@ -134,6 +193,7 @@ BLACKLIST = {
         "造勢", "國民黨", "民進黨", "民眾黨", "藍營", "綠營", "團結之夜", "選舉補助款", "選前之夜",
         "拜票", "催票", "力挺", "好彩頭", "車隊", "助陣", "早市", "起家厝", "回防",
         "車掃", "陪掃", "掃街", "掃市場", "聲援", "應援席", "競選", "參選", "選前", "選情",
+        "補選", "徵召", "派系", "即戰力", "立委", "空降",
     ],
     "entertainment_and_airport": [
         "接機", "送機", "追星", "粉絲", "手燈", "立牌", "偶像", "韓星",
@@ -153,8 +213,30 @@ KW_LINYUAN = ["林園", "中芸", "汕尾", "海洋濕地公園", "林園濕地"
 KW_XIAOGANG = ["小港", "大林蒲", "紅毛港", "鳳鼻頭", "小港社教館", "社教館", "社會教育館", "臨海工業區", "高雄國際機場"]
 KW_DALIAO = ["大寮", "輔英", "大發工業區", "和發", "鳳林"]
 KW_DONGGANG = ["東港", "東隆宮", "華僑市場", "大鵬灣", "新園"]
+KW_FENGSHAN = ["鳳山", "衛武營", "五甲", "大東文化", "大東藝術", "鳳儀書院"]
+KW_QIANZHEN = ["前鎮", "草衙", "夢時代", "高雄展覽館", "SKM Park", "高圖總館"]
+KW_NIAOSONG = ["鳥松", "澄清湖", "高雄長庚", "高雄圓山", "正修科大", "正修科技大學"]
 KW_NEARBY = ["鳳山", "衛武營", "前鎮", "草衙"]
 KW_CITY_MAJOR = ["夢時代", "駁二", "流行音樂中心", "高雄展覽館", "高雄巨蛋", "氣球展", "SKM Park"]
+DISTRICT_KW = {
+    "linyuan": KW_LINYUAN, "xiaogang": KW_XIAOGANG, "daliao": KW_DALIAO, "donggang": KW_DONGGANG,
+    "fengshan": KW_FENGSHAN, "qianzhen": KW_QIANZHEN, "niaosong": KW_NIAOSONG,
+}
+DISTRICT_LABELS = [("linyuan", "林園"), ("xiaogang", "小港"), ("qianzhen", "前鎮"), ("fengshan", "鳳山"),
+                   ("niaosong", "鳥松"), ("daliao", "大寮"), ("donggang", "東港")]
+# Neighbouring districts and their ranking weight (own district = 100)
+NEIGHBORS = {
+    "linyuan": {"xiaogang": 70, "daliao": 70, "donggang": 70},
+    "xiaogang": {"linyuan": 70, "daliao": 70, "qianzhen": 70},
+    "daliao": {"linyuan": 70, "xiaogang": 70, "donggang": 70, "fengshan": 70},
+    "donggang": {"linyuan": 70, "daliao": 70, "xiaogang": 50},
+    "fengshan": {"qianzhen": 70, "niaosong": 70, "daliao": 70, "xiaogang": 50},
+    "qianzhen": {"xiaogang": 70, "fengshan": 70},
+    "niaosong": {"fengshan": 70, "daliao": 50, "qianzhen": 30},
+}
+# A nationwide outlet feed item must name one of these in its title
+KW_AREA = ["高雄", "高市", "大鵬灣", "東隆宮"] + [k for k in KW_LINYUAN + KW_XIAOGANG + KW_DALIAO
+           + KW_FENGSHAN + KW_QIANZHEN + KW_NIAOSONG + ["東港"] if k not in ("鳳林", "和發", "五甲")]
 KW_LIFE_PRIORITY = ["停水", "停電", "空品", "異味", "交通管制"]
 
 TIER1_MEDIA = ["中央社", "自由時報", "聯合報", "公視", "高雄市政府", "衛生局", "台灣電力", "台水"]
@@ -272,14 +354,9 @@ def parse_dt(dt_str):
 def tag_proximity(item):
     hay = f"{item.get('title', '')} {item.get('summary', '')} {item.get('location', '')}"
     tags = []
-    if any(k in hay for k in KW_LINYUAN):
-        tags.append("linyuan")
-    if any(k in hay for k in KW_XIAOGANG):
-        tags.append("xiaogang")
-    if any(k in hay for k in KW_DALIAO):
-        tags.append("daliao")
-    if any(k in hay for k in KW_DONGGANG):
-        tags.append("donggang")
+    for did, kws in DISTRICT_KW.items():
+        if any(k in hay for k in kws):
+            tags.append(did)
     if any(k in hay for k in KW_NEARBY):
         tags.append("nearby")
     if any(k in hay for k in KW_CITY_MAJOR) or item.get("feed_id") == "gnews_kaohsiung_major_events":
@@ -338,8 +415,9 @@ def parse_rss_feed(feed_cfg, raw_bytes):
             desc = strip_html(el.findtext("description") or "")
             src_el = el.find("source")
             src_txt = (src_el.text or "").strip() if src_el is not None else ""
-            clean_title, media_suffix = split_media_suffix(raw_title)
-            media_name = media_suffix or src_txt or feed_cfg["name"]
+            raw_title = strip_html(raw_title)
+            clean_title, media_suffix = (raw_title, "") if feed_cfg.get("is_media") else split_media_suffix(raw_title)
+            media_name = media_suffix or (feed_cfg["name"] if feed_cfg.get("is_media") else src_txt or feed_cfg["name"])
             dt = parse_dt(pub_raw)
             items.append({
                 "feed_id": feed_cfg["id"],
@@ -418,6 +496,7 @@ def parse_khh_xml(feed_cfg, raw_bytes, today_date):
             "location": location_full,
             "link": link,
             "published_at": ref_dt.isoformat() if ref_dt else "",
+            "end_at": end_dt.isoformat(),
             "pub_ts": ref_dt.timestamp() if ref_dt else 0.0,
         })
     return items
@@ -431,6 +510,7 @@ def deduplicate_items(items):
         item["_norm"] = normalize_title_for_dedup(item["title"])
         item["_ent"] = extract_entities(item["title"])
         item["_rank"] = source_rank_score(item)
+        item["_dates"] = title_dates(item["title"], item.get("pub_ts"))
 
     # Sort descending by (_rank, pub_ts, len(title)) so highest-priority becomes representative
     ordered = sorted(items, key=lambda x: (x["_rank"], x.get("pub_ts", 0.0), len(x.get("title", ""))), reverse=True)
@@ -439,6 +519,9 @@ def deduplicate_items(items):
     for cand in ordered:
         is_dup = False
         for rep in kept:
+            # 「12/21 停水」 and 「12/24 停水」 are different notices
+            if cand["_dates"] and rep["_dates"] and not (cand["_dates"] & rep["_dates"]):
+                continue
             gap = abs(cand.get("pub_ts", 0.0) - rep.get("pub_ts", 0.0))
             if gap <= 48 * 3600:
                 same_m = bool(cand.get("media_name") and cand.get("media_name") == rep.get("media_name"))
@@ -458,7 +541,69 @@ def deduplicate_items(items):
         item.pop("_norm", None)
         item.pop("_ent", None)
         item.pop("_rank", None)
+        item.pop("_dates", None)
     return kept, removed_gnews
+
+
+TITLE_DATE_RE = re.compile(r"(?<![\d/.])(1[0-2]|0?[1-9])(?:/|月)(3[01]|[12]\d|0?[1-9])(?![\d/%])")
+
+
+def title_dates(title, pub_ts):
+    """Dates such as 12/24 or 12月24日 in a title, placed in the year closest to publication."""
+    if not pub_ts:
+        return set()
+    pub = datetime.fromtimestamp(pub_ts, TZ).date()
+    out = set()
+    for m, d in TITLE_DATE_RE.findall(title or ""):
+        cands = []
+        for y in (pub.year - 1, pub.year, pub.year + 1):
+            try:
+                cands.append(pub.replace(year=y, month=int(m), day=int(d)))
+            except ValueError:
+                pass
+        if cands:
+            out.add(min(cands, key=lambda c: abs((c - pub).days)))
+    return out
+
+
+def is_old_item(item, now_ts):
+    """True when the item should be folded: older than FRESH_DAYS and not about something still ahead."""
+    if item.get("end_at"):  # official event listing: current until the event ends
+        return False
+    today = datetime.fromtimestamp(now_ts, TZ).date()
+    ahead = [(d - today).days for d in title_dates(item.get("title", ""), item.get("pub_ts"))]
+    if ahead and max(ahead) < -14:  # an old story re-dated by the feed, e.g. 「說明會10/8召開」 dated 12/22
+        return True
+    if now_ts - item.get("pub_ts", 0.0) <= FRESH_DAYS * 86400:
+        return False
+    return not any(0 <= n <= 30 for n in ahead)
+
+
+def read_key(item):
+    """Stable id for the reader's 「已看過」 record; title based, because feed links can change."""
+    base = normalize_title_for_dedup(item.get("title", "")) or item.get("link", "")
+    return hashlib.sha1(base.encode("utf-8")).hexdigest()[:10]
+
+
+def is_local_item(item, district_id):
+    tags = item.get("district_tags", [])
+    if district_id in tags:
+        return True
+    if "city_major" in tags:
+        return False
+    if any(t in tags for t in NEIGHBORS.get(district_id, {})):
+        return True
+    return district_id != "donggang" and "nearby" in tags
+
+
+def spread_media(items, per_media=MAX_PER_MEDIA):
+    """Keep the order, but move an outlet's 3rd and later items behind the other outlets."""
+    count, first, later = {}, [], []
+    for it in items:
+        m = it.get("media_name") or it.get("source_name") or ""
+        count[m] = count.get(m, 0) + 1
+        (first if count[m] <= per_media else later).append(it)
+    return first + later
 
 
 def load_cache():
@@ -512,6 +657,11 @@ def run_pipeline(today_date=None):
                 parsed = parse_khh_xml(cfg, raw_bytes, today_date)
             else:
                 parsed = parse_rss_feed(cfg, raw_bytes)
+            if cfg.get("is_media"):
+                parsed = [it for it in parsed if any(k in it["title"] for k in KW_AREA)]
+                have = {it["link"] for it in parsed}
+                floor = datetime.now(TZ).timestamp() - cfg["max_age_days"] * 86400
+                parsed += [it for it in cache.get(fid, []) if it["link"] not in have and it.get("pub_ts", 0) >= floor]
             cache[fid] = parsed
         except Exception as e:
             feed_errors.append(f"{cfg['name']}({type(e).__name__})")
@@ -532,6 +682,8 @@ def run_pipeline(today_date=None):
                     continue
             else:
                 # Also drop out-of-county false positives if any non-official feed matches
+                if cfg.get("is_media") and is_blacklisted(it.get("title", ""), ""):
+                    continue
                 if not it.get("is_official") and any(o in f"{it.get('title','')} {it.get('summary','')}" for o in OUT_OF_COUNTY_BLACKLIST):
                     continue
             tag_proximity(it)
@@ -540,36 +692,33 @@ def run_pipeline(today_date=None):
     save_cache(cache)
 
     deduped, removed_gnews = deduplicate_items(all_raw)
+    now_ts = datetime.now(TZ).timestamp()
+    for it in deduped:
+        it["is_old"] = is_old_item(it, now_ts)
+        it["read_key"] = read_key(it)
     gnews_kept = sum(1 for x in deduped if x.get("is_gnews"))
     print(
         f"RSS Stats: Google News 原始 {gnews_raw_count} 筆 → 黑名單過濾 {gnews_blacklisted} 筆 "
-        f"→ 去重移除 {removed_gnews} 筆 → 最終保留 {gnews_kept} 筆（總計含官方來源共 {len(deduped)} 筆）"
+        f"→ 去重移除 {removed_gnews} 筆 → 最終保留 {gnews_kept} 筆（總計含官方來源共 {len(deduped)} 筆，"
+        f"{FRESH_DAYS} 天內或進行中 {sum(1 for x in deduped if not x['is_old'])} 筆，媒體 {len({x.get('media_name') for x in deduped})} 家）"
     )
     return deduped, feed_errors
 
 
 def sort_items_for_district(items, district_id):
-    """Sort items with proximity weights for linyuan/xiaogang/daliao/donggang."""
+    """Fresh items first; inside each group own district, then neighbours, then newest."""
+    near = NEIGHBORS.get(district_id, {})
+
     def base_weight(it):
         tags = it.get("district_tags", [])
         if district_id in tags:
             w = 100
-        elif district_id == "linyuan" and any(t in tags for t in ("xiaogang", "daliao", "donggang")):
-            w = 70
-        elif district_id == "xiaogang" and any(t in tags for t in ("linyuan", "daliao")):
-            w = 70
-        elif district_id == "daliao" and any(t in tags for t in ("linyuan", "xiaogang", "donggang")):
-            w = 70
-        elif district_id == "donggang" and any(t in tags for t in ("linyuan", "daliao")):
-            w = 70
-        elif district_id == "donggang" and "xiaogang" in tags:
-            w = 50
-        elif "nearby" in tags and "city_major" not in tags:
-            w = 30
-        elif "city_major" in tags:
-            w = 5
         else:
-            w = 0
+            w = max((near[t] for t in tags if t in near), default=0)
+            if not w and "nearby" in tags and "city_major" not in tags:
+                w = 30
+            elif not w and "city_major" in tags:
+                w = 5
         return w + it.get("life_boost", 0)
 
-    return sorted(items, key=lambda it: (base_weight(it), it.get("pub_ts", 0.0)), reverse=True)
+    return sorted(items, key=lambda it: (not it.get("is_old"), base_weight(it), it.get("pub_ts", 0.0)), reverse=True)
